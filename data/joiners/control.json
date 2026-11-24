@@ -1,0 +1,66 @@
+{
+  "schema_version": 2,
+  "system": "ERP-CH",
+  "period_start": "2026-07-01T00:00:00+02:00",
+  "period_end": "2026-09-30T23:59:59+02:00",
+  "timezone": "Europe/Zurich",
+  "id_case_sensitive": false,
+  "control_id": "DEMO-JOINERS",
+  "title": "Eintritte: Kontoanlage genehmigt und im erlaubten Zeitfenster",
+  "objective": "Eintritte: Kontoanlage genehmigt und im erlaubten Zeitfenster anhand der bestätigten Daten und konfigurierten Einzelregeln vorprüfen. Fiktive Kundenregel; menschliches Review erforderlich.",
+  "match_fields": [
+    "user_id",
+    "system",
+    "reference_id"
+  ],
+  "fields": {
+    "approved": {
+      "type": "boolean",
+      "label": "Genehmigt",
+      "aliases": [
+        "Freigabe vorhanden"
+      ]
+    },
+    "approved_at": {
+      "type": "datetime",
+      "label": "Genehmigungszeitpunkt",
+      "aliases": [
+        "Genehmigung am"
+      ],
+      "time_aliases": []
+    },
+    "created_at": {
+      "type": "datetime",
+      "label": "Anlagezeitpunkt",
+      "aliases": [
+        "Konto erstellt am"
+      ],
+      "time_aliases": []
+    }
+  },
+  "rules": [
+    {
+      "id": "APPROVED",
+      "label": "Genehmigung vorhanden",
+      "op": "equals",
+      "left": "evidence.approved",
+      "value": true
+    },
+    {
+      "id": "ORDER",
+      "label": "Genehmigung vor oder bei Kontoanlage",
+      "op": "on_or_before",
+      "left": "evidence.approved_at",
+      "right": "evidence.created_at"
+    },
+    {
+      "id": "WINDOW",
+      "label": "Anlage frühestens 168 Stunden vor bis 24 Stunden nach Eintritt",
+      "op": "within_hours",
+      "left": "evidence.created_at",
+      "right": "sample.event_at",
+      "min": -168,
+      "max": 24
+    }
+  ]
+}
