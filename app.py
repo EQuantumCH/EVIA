@@ -25,7 +25,6 @@ st.caption("DIP · Gruppe 2 · Lehrprototyp mit synthetischen Daten · 24.11.202
 st.info("Kundenexporte zuordnen, Normalisierung bestätigen und konfigurierte Datenregeln prüfen. Die abschliessende Beurteilung liegt beim Audit-Team.")
 with st.sidebar:
     st.header("Prüflauf")
-    source = st.radio()
     example_name = st.selectbox("Regelvorlage", list(EXAMPLES), key="example")
     mode = st.radio("Ausführung", ["Regelbasierte Vorprüfung", "KI-Agent mit Google ADK"], key="mode")
     model = st.text_input("Gemini-Modell-ID", os.getenv("GEMINI_MODEL", "gemini-flash-latest"), key="model")
