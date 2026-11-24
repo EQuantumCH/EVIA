@@ -1,0 +1,103 @@
+{
+  "schema_version": 2,
+  "system": "ERP-CH",
+  "period_start": "2026-07-01T00:00:00+02:00",
+  "period_end": "2026-09-30T23:59:59+02:00",
+  "timezone": "Europe/Zurich",
+  "id_case_sensitive": false,
+  "control_id": "DEMO-CHANGES",
+  "title": "System Changes: Freigabe, Test und Funktionentrennung vor Deployment",
+  "objective": "System Changes: Freigabe, Test und Funktionentrennung vor Deployment anhand der bestätigten Daten und konfigurierten Einzelregeln vorprüfen. Fiktive Kundenregel; menschliches Review erforderlich.",
+  "match_fields": [
+    "user_id",
+    "system",
+    "reference_id"
+  ],
+  "fields": {
+    "approved": {
+      "type": "boolean",
+      "label": "Freigabe",
+      "aliases": [
+        "Freigabe vorhanden"
+      ]
+    },
+    "approved_at": {
+      "type": "datetime",
+      "label": "Freigabezeitpunkt",
+      "aliases": [
+        "Freigabe am"
+      ],
+      "time_aliases": []
+    },
+    "tested_at": {
+      "type": "datetime",
+      "label": "Testzeitpunkt",
+      "aliases": [
+        "Test abgeschlossen"
+      ],
+      "time_aliases": []
+    },
+    "deployed_at": {
+      "type": "datetime",
+      "label": "Deploymentzeitpunkt",
+      "aliases": [
+        "Produktivsetzung"
+      ],
+      "time_aliases": []
+    },
+    "approver": {
+      "type": "id",
+      "label": "Genehmiger",
+      "aliases": [
+        "Freigegeben durch"
+      ]
+    },
+    "deployer": {
+      "type": "id",
+      "label": "Deployer",
+      "aliases": [
+        "Deployment durch"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "id": "APPROVED",
+      "label": "Freigabe vorhanden",
+      "op": "equals",
+      "left": "evidence.approved",
+      "value": true
+    },
+    {
+      "id": "ORDER",
+      "label": "Freigabe vor oder bei Deployment",
+      "op": "on_or_before",
+      "left": "evidence.approved_at",
+      "right": "evidence.deployed_at"
+    },
+    {
+      "id": "TEST",
+      "label": "Test vor oder bei Deployment",
+      "op": "on_or_before",
+      "left": "evidence.tested_at",
+      "right": "evidence.deployed_at"
+    },
+    {
+      "id": "SOD",
+      "label": "Genehmiger und Deployer unterschiedlich",
+      "op": "not_equals",
+      "left": "evidence.approver",
+      "right": "evidence.deployer"
+    },
+    {
+      "id": "AUTH",
+      "label": "Genehmiger in fiktiver Freigabeliste",
+      "op": "in",
+      "left": "evidence.approver",
+      "value": [
+        "MGR01",
+        "MGR02"
+      ]
+    }
+  ]
+}
