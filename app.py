@@ -41,7 +41,7 @@ with st.sidebar:
             probe = probe_connection(model, api_key)
         (st.success if probe["ok"] else st.error)(probe["message"])
     st.caption("Verbindungstest und Agentenlauf verbrauchen API-Kontingent. Je nach Tarif können Kosten entstehen. Schlüssel werden nicht in Ergebnisdateien exportiert.")
-folder = ROOT / "data" / "v2" / EXAMPLES[example_name]
+folder = ROOT / "data" / EXAMPLES[example_name]
 try:
     control_raw = (folder / "control.json").read_bytes()
     if source.startswith("Eigene"):
@@ -50,7 +50,7 @@ try:
             control_raw = replacement.getvalue()
     control = FlexibleControl.load(control_raw)
     if json.loads(control_raw).get("schema_version") != 2:
-        st.warning("Alte Kontroll-JSON wurde in explizite v2-Regeln übersetzt. Die gezeigten Regeln prüfen; der historische Ablauf ist über legacy_app.py verfügbar.")
+        st.warning("Alte Kontroll-JSON wurde in explizite Regeln übersetzt. Die gezeigten Regeln prüfen; der historische Ablauf ist über legacy_app.py verfügbar.")
     with st.expander("1 · Kontrolle und ausführbare Regeln", expanded=False):
         st.write(control.title)
         st.dataframe([{**r, "value": json.dumps(r["value"], ensure_ascii=False) if "value" in r else ""} for r in control.rules], hide_index=True, width="stretch")
