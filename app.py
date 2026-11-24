@@ -22,69 +22,64 @@ EXAMPLES = {"Austritte": "leavers", "Eintritte": "joiners", "System Changes": "c
 st.set_page_config(page_title="ITGC Evidence Agent 2.0", page_icon="🔎", layout="wide")
 st.title("ITGC Evidence Agent 2.0")
 st.caption("DIP · Gruppe 2 · Lehrprototyp mit synthetischen Daten · 24.11.2026")
-st.info("Kundenexporte zuordnen, Normalisierung bestätigen und konfigurierte Datenregeln prüfen. Die abschliessende Beurteilung liegt beim Audit-Team.")
+st.info(
+    "Kundenexporte zuordnen, Normalisierung bestätigen und konfigurierte "
+    "Datenregeln prüfen. Die abschliessende Beurteilung liegt beim Audit-Team."
+)
 with st.sidebar:
-    st.header("Prüflauf")
-    example_name = st.selectbox("Regelvorlage", list(EXAMPLES), key="example")
-    mode = st.radio("Ausführung", ["Regelbasierte Vorprüfung", "KI-Agent mit Google ADK"], key="mode")
-    model = st.text_input("Gemini-Modell-ID", os.getenv("GEMINI_MODEL", "gemini-flash-latest"), key="model")
+    example_name = st.selectbox(
+        "Prozessauswahl",
+        list(EXAMPLES),
+        key="example"
+    )
     server_key = os.getenv("GOOGLE_API_KEY", "").strip()
+
     if server_key:
         api_key = server_key
-        st.caption("Gemini-Zugang auf dem App-Server hinterlegt.")
+        st.caption("Gemini-API-Schlüssel auf dem Server hinterlegt.")
     else:
-        api_key = st.text_input("Gemini-API-Schlüssel", type="password", key="api_key")
-    consent = st.checkbox("Nur synthetische Daten; Übertragung an Gemini ist erlaubt.", key="consent") if mode.startswith("KI") else False
-    if mode.startswith("KI") and st.button("KI-Verbindung testen", key="probe_connection", disabled=not (api_key.strip() and model.strip())):
-        with st.spinner("Einfachen Textaufruf testen …"):
-            probe = probe_connection(model, api_key)
-        (st.success if probe["ok"] else st.error)(probe["message"])
-    st.caption("Verbindungstest und Agentenlauf verbrauchen API-Kontingent. Je nach Tarif können Kosten entstehen. Schlüssel werden nicht in Ergebnisdateien exportiert.")
-folder = ROOT / "data" / EXAMPLES[example_name]
-try:
-    control_raw = (folder / "control.json").read_bytes()
-    if source.startswith("Eigene"):
-        replacement = st.file_uploader("Eigene control.json (optional; sonst Regelvorlage)", type=["json"], key="control")
-        if replacement:
-            control_raw = replacement.getvalue()
-    control = FlexibleControl.load(control_raw)
-    if json.loads(control_raw).get("schema_version") != 2:
-        st.warning("Alte Kontroll-JSON wurde in explizite Regeln übersetzt. Die gezeigten Regeln prüfen; der historische Ablauf ist über legacy_app.py verfügbar.")
-    with st.expander("1 · Kontrolle und ausführbare Regeln", expanded=False):
-        st.write(control.title)
-        st.dataframe([{**r, "value": json.dumps(r["value"], ensure_ascii=False) if "value" in r else ""} for r in control.rules], hide_index=True, width="stretch")
-        st.json(asdict(control))
-        st.download_button("Regelvorlage herunterladen", json.dumps(asdict(control), ensure_ascii=False, indent=2), file_name="control.json", mime="application/json")
-        st.caption("Eine andere Beschreibung erfindet keine neue Prüfregel. Unbekannte Operatoren und Felder werden abgelehnt.")
-    if source.startswith("Synthetische"):
-        sample_raw = (folder / "samples.csv").read_bytes()
-        customer_files = [("Kundenexport.xlsx", (folder / "Kundenexport.xlsx").read_bytes())]
-        context_files = []
+        api_key = st.text_input(
+            "Gemini-API-Schlüssel",
+            type="password",
+            key="api_key"
+        )
+with st.expander("Erweiterte Einstellungen", expanded=False):
+    mode = st.radio(
+        "Ausführung",
+        ["Regelbasierte Vorprüfung", "KI-Agent mit Google ADK"],
+        key="mode"
+    )
+
+    model = st.text_input(
+        "Gemini-Modell-ID",
+        os.getenv("GEMINI_MODEL", "gemini-flash-latest"),
+        key="model"
+    )
+
+    if mode.startswith("KI"):
+        consent = st.checkbox(
+            "Nur synthetische Daten; Übertragung an Gemini ist erlaubt.",
+            key="consent"
+        )
+
+        if st.button(
+            "KI-Verbindung testen",
+            key="probe_connection",
+            disabled=not (api_key.strip() and model.strip())
+        ):
+            with st.spinner("Einfachen Textaufruf testen …"):
+                probe = probe_connection(model, api_key)
+
+            if probe["ok"]:
+                st.success(probe["message"])
+            else:
+                st.error(probe["message"])
     else:
-        st.subheader("2 · Feste interne Stichprobe und Kundenexporte")
-        st.caption("Interner Standard: sample_id, user_id, system, event_at, reference_id. event_at enthält Datum, Uhrzeit und UTC-Offset.")
-        sample_upload = st.file_uploader("samples.csv aus dem internen Sampling-System", type=["csv"], key="samples")
-        customer_uploads = st.file_uploader("Kundenexporte (Excel oder CSV)", type=["xlsx", "csv"], accept_multiple_files=True, key="customers")
-        context_uploads = st.file_uploader("Zusätzliche Kontextnachweise (optional)", type=["pdf", "txt", "md"], accept_multiple_files=True, key="contexts")
-        if not sample_upload or not customer_uploads:
-            st.warning("Bitte Stichprobe und mindestens einen Kundenexport hochladen.")
-            st.stop()
-        sample_raw = sample_upload.getvalue()
-        customer_files = [(f.name, f.getvalue()) for f in customer_uploads]
-        context_files = [(f.name, f.getvalue()) for f in context_uploads]
-    if len(customer_files) + len(context_files) > 20:
-        raise ValueError("Maximal 20 Kunden- und Kontextdateien pro Lauf.")
-    samples = load_fixed_samples(sample_raw, control)
-    with st.expander("2 · Interne Stichprobe (UTC-Vorschau, nur lesbar)", expanded=False):
-        st.dataframe([{k: s[k] for k in ["sample_id", "user_id", "system", "event_at", "reference_id"]} for s in samples], hide_index=True, width="stretch")
-        if any(s["_legacy"] for s in samples):
-            st.warning("Altes Drei-Spalten-Sample erkannt. Für Vorgangskontrollen den neuen festen Fünf-Spalten-Standard verwenden.")
-        st.download_button("Beispiel-Sample herunterladen", sample_raw, file_name="samples.csv", mime="text/csv")
-        if source.startswith("Synthetische"):
-            st.download_button("Beispiel-Kundenexport herunterladen", customer_files[0][1], file_name="Kundenexport.xlsx")
-except (ValueError, TypeError, KeyError, OSError) as exc:
-    st.error("Eingaben oder Projektdateien prüfen: " + str(exc))
-    st.stop()
+        consent = False
+    st.caption(
+        "Verbindungstest und Agentenlauf verbrauchen API-Kontingent. "
+        "Je nach Tarif können Kosten entstehen. "
+        "Schlüssel werden nicht in Ergebnisdateien exportiert.")
 st.subheader("3 · Spaltenvorschläge und Normalisierung bestätigen")
 st.caption("Vorschläge aus Spaltennamen und Datentypen sind noch keine bestätigte Zuordnung. Farben werden nicht als Status interpretiert.")
 reviewer = st.text_input("Name für die Importbestätigung", key="import_reviewer")
