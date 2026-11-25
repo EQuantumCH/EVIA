@@ -13,7 +13,7 @@ def snapshot(case):
             "mode": case.mode, "model": case.model, "agent_completed": case.agent_completed,
             "agent_error": case.agent_error, "control": asdict(case.control),
             "samples": case.samples, "confirmed_imports": case.imports,
-            "normalized_records": case.records, "authorization_list": case.roster, "input_errors": case.input_errors,
+            "normalized_records": case.records, "authorization_list": case.roster, "population_rows": len(case.population or []), "input_errors": case.input_errors,
             "inventory": [d.public() for d in case.documents.values()],
             "findings": case.findings or [], "mapping_proposals": case.mappings,
             "llm_briefing_unverified": case.narrative, "follow_up_draft_unsent": case.request,
@@ -39,7 +39,7 @@ def export_zip(case):
         return "<table><tr>" + "".join("<th>"+esc(h)+"</th>" for h in headers) + "</tr>" + "".join(
             "<tr>"+"".join("<td>"+esc(v)+"</td>" for v in row)+"</tr>" for row in rows) + "</table>"
     rule_rows = [{"sample_id": f["sample_id"], **r} for f in case.findings or [] for r in f["rule_results"]]
-    findings = [[f["sample_id"], f["user_id"], f["system"], f["reference_id"], f["status"], f["reason"],
+    findings = [[f["sample_id"], f["user_id"], f["system"], f["reference_id"], f["status"], f.get("summary", f["reason"]),
                  "; ".join(s["name"]+" / "+s["locator"] for s in f["sources"])] for f in case.findings or []]
     document = """<!doctype html><html lang="de"><meta charset="utf-8"><title>ITGC Arbeitspapier 3.0</title>
 <style>body{font:14px/1.5 system-ui,sans-serif;max-width:1200px;margin:35px auto;padding:15px;color:#173047}
@@ -64,7 +64,9 @@ table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid 
         z.writestr("Arbeitspapier.html", document)
         z.writestr("audit_result.json", json.dumps(data, ensure_ascii=False, indent=2))
         z.writestr("import_protocol.json", json.dumps(case.imports, ensure_ascii=False, indent=2))
-        z.writestr("findings.csv", csv_bytes(case.findings or [], ["sample_id", "user_id", "system", "reference_id", "event_at", "status", "reason"]))
+        z.writestr("findings.csv", csv_bytes(case.findings or [], ["sample_id", "user_id", "system", "reference_id", "event_at", "status", "summary", "reason"]))
+        if hasattr(case, "request_eml"):
+            z.writestr("Nachforderung_ENTWURF.eml", case.request_eml())
         z.writestr("rule_results.csv", csv_bytes(rule_rows, ["sample_id", "rule_id", "label", "status", "left", "right", "reason", "elapsed_hours"]))
         rows = [{**{k: v for k, v in r.items() if not k.startswith("_")}, "source": json.dumps(r["_source"], ensure_ascii=False),
                  "conversion_errors": json.dumps(r["_errors"], ensure_ascii=False), "precision": json.dumps(r["_precision"], ensure_ascii=False)} for r in case.records]

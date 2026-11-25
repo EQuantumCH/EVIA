@@ -16,13 +16,14 @@ from audit_agent.agent import run_adk
 from audit_agent.connection import describe_api_error
 from audit_agent.core import EXCEPTION, IMAGE_SUFFIXES, MAX_FILES, OK, OPEN, OUTSIDE, ingest, stamp
 from audit_agent.flexible import (OPS, OP_LABELS, ROLES, SAMPLE_TYPES, TYPES, FlexibleCase, control_from_spec,
-                                  link_preview, load_fixed_samples, rule_text)
+                                  Linker, link_preview, link_summary, load_fixed_samples, pick_example,
+                                  local_time, overview, population_note, rule_text)
 from audit_agent.flexible_report import export_zip
-from audit_agent.importer import TABLE_SUFFIXES, name_key, read_table, sheet_names, suggest_header_row, text_value
+from audit_agent.importer import TABLE_SUFFIXES, identity, name_key, read_table, sheet_names, suggest_header_row, text_value
 from audit_agent.interpret import (DOCUMENT_SUFFIXES, GeminiJSON, document_text, extract_document,
                                    heuristic_table_mapping, pdf_page_count, propose_control, propose_table_mapping,
                                    render_preview, schema_for)
-from audit_agent.pipeline import confirm, import_extraction, import_table, mapping_from_proposal, split
+from audit_agent.pipeline import confirm, import_extraction, import_table, mapping_from_proposal, population, split
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -114,7 +115,8 @@ with st.sidebar:
 llm = GeminiJSON(api_key, model) if api_key.strip() else None
 
 st.title("ITGC Evidence Agent 3.0")
-st.caption("DIP · Gruppe 2 · Lehrprototyp mit synthetischen Daten · Die KI schlägt vor, der Code prüft, das Audit-Team entscheidet.")
+st.caption("Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
+           "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.")
 
 # ------------------------------------------------------------------ 1. control
 st.subheader("1 · Kontrolle beschreiben")
@@ -282,6 +284,8 @@ u1, u2 = st.columns(2)
 with u1:
     sample_upload = st.file_uploader("Interne Stichprobe (CSV oder Excel, festes Format)", type=["csv", "xlsx"], key="samples")
     st.caption("Spalten: sample_id, user_id, system, event_at, reference_id · event_at mit UTC-Offset.")
+    if control.uses_roster():
+        st.caption("⚠ Für diese Kontrolle zusätzlich die **Berechtigungsliste** (Person, Rolle, gültig ab/bis) als Kundennachweis hochladen.")
 with u2:
     customer_uploads = st.file_uploader("Kundennachweise (Excel, CSV, PDF, Screenshots, Textdokumente)", type=FILE_TYPES,
                                         accept_multiple_files=True, key="customers")
@@ -366,8 +370,7 @@ def table_section(name, raw):
     role = st.radio("Inhalt der Datei", roles, index=roles.index(proposal["role"]), format_func=ROLES.get, horizontal=True, key=f"{base}_role_{header}")
     documents.append(table.document())
     if role == "context":
-        if not st.checkbox("Als Kontext übernommen (keine Regelprüfung).", key=f"{base}_ctx"):
-            ready = False
+        st.caption("Wird als Kontext übernommen (keine Regelprüfung).")
         return
     schema = schema_for(role, control)
     default_map = mapping_from_proposal(proposal if proposal["role"] == role else heuristic_table_mapping(table, control), schema, table)
@@ -432,7 +435,7 @@ def table_section(name, raw):
                    "nur Datum (keine Uhrzeit)": ", ".join(k for k, p in r["_precision"].items() if p == "date"),
                    "Probleme": "; ".join(f"{k}: {e}" for k, e in r["_errors"].items())} for r in records],
                  hide_index=True, width="stretch", height=260)
-    if role == "evidence":
+    if role in {"evidence", "population"}:
         missing = [k for k in control.match_fields if k not in mapping]
         if missing:
             st.error("Verknüpfungsschlüssel nicht zugeordnet: " + ", ".join(missing))
@@ -440,12 +443,8 @@ def table_section(name, raw):
     if role == "roster" and not {"person_id", "role", "valid_from"} <= set(mapping):
         st.error("Für die Berechtigungsliste Person, Rolle und Gültig-ab zuordnen.")
         ready = False
-    token = sha(json.dumps(receipt, sort_keys=True, default=str).encode())[:16]
-    if st.checkbox("Zuordnung, Zeitzone, Datum/Uhrzeit und vereinheitlichte Werte geprüft.", key=f"{base}_ok_{token}"):
-        imports.append((role, records))
-        receipts.append(receipt)
-    else:
-        ready = False
+    imports.append((role, records))
+    receipts.append(receipt)
 
 
 def document_section(name, raw):
@@ -480,8 +479,7 @@ def document_section(name, raw):
     if ex.get("unreadable"):
         st.warning("Unleserlich/mehrdeutig (nicht übernommen): " + "; ".join(f"{u.get('fundstelle', '?')}: {u.get('note', '')}" for u in ex["unreadable"]))
     if role == "context":
-        if not st.checkbox("Als Kontext übernommen (keine Regelprüfung).", key=base + "_ctx"):
-            ready = False
+        st.caption("Wird als Kontext übernommen (keine Regelprüfung).")
         return
     schema = schema_for(role, control)
     display = []
@@ -516,17 +514,15 @@ def document_section(name, raw):
     st.dataframe([{"Fundstelle": r["_source"]["locator"], **{k: val for k, val in r.items() if not k.startswith("_")},
                    "Probleme / nicht übernommen": "; ".join(f"{k}: {e}" for k, e in r["_errors"].items())} for r in records],
                  hide_index=True, width="stretch")
-    token = sha(json.dumps(receipt, sort_keys=True, default=str).encode())[:16]
-    if st.checkbox("Erkannte Daten mit dem Original verglichen; unsichere Werte bleiben offen, sofern nicht bestätigt.", key=f"{base}_ok_{token}"):
-        imports.append((role, records))
-        receipts.append(receipt)
-    else:
-        ready = False
+    imports.append((role, records))
+    receipts.append(receipt)
 
 
+example_box = st.container()
+st.markdown("**Details je Datei** (optional: Rolle, Spaltenzuordnung oder erkannte Werte anpassen)")
 for name, raw in customer_files:
     status = "🤖" if akey(name, raw) in ss["analysis"] else "·"
-    with st.expander(f"{status} {name}", expanded=True):
+    with st.expander(f"{status} {name}", expanded=False):
         try:
             if suffix(name) in TABLE_SUFFIXES:
                 table_section(name, raw)
@@ -546,13 +542,77 @@ for err in input_errors:
     st.error("Kontextdatei nicht lesbar: " + err)
 
 if not ready:
-    st.info("Für den Prüfstart alle Nachweise bestätigen. Änderungen an Datei, Kriterien oder Zuordnung erfordern eine neue Bestätigung.")
+    with example_box:
+        st.info("Erst alle Nachweise analysieren (Button oben) bzw. die rot markierten Dateien unten korrigieren. "
+                "Danach erscheint hier ein Beispiel zur einmaligen Bestätigung.")
     st.stop()
 
-# ------------------------------------------------------------------ 4. linking & start
-st.subheader("4 · Zusammenhang Stichprobe ↔ Nachweis bestätigen und Prüfung starten")
 records, roster = split(imports)
-preview, unlinked = link_preview(control, samples, records)
+pop_records = population(imports)
+files_by_name = dict(customer_files)
+
+
+def kv(rows):
+    rows = [[k, local_time(v, control.timezone) + " (Ortszeit)" if isinstance(v, str) and len(v) >= 20 and v[4] == "-" and v[10] == "T" else v] for k, v in rows]
+    st.dataframe(pd.DataFrame(rows, columns=["Feld", "Wert"]), hide_index=True, width="stretch")
+
+
+with example_box:
+    st.markdown("#### Beispiel zur Bestätigung: Stichprobe ↔ Population ↔ Nachweis")
+    st.caption("Die Logik dieses einen Beispiels (Zuordnung, Erkennung, Verknüpfung) wird identisch auf alle "
+               f"{len(samples)} Stichprobenpositionen angewendet. Bestätigung genügt einmal.")
+    proposed = pick_example(control, samples, records, pop_records)
+    ids = [s["sample_id"] for s in samples]
+    example_id = st.selectbox("Beispiel", ids, index=ids.index(proposed) if proposed in ids else 0,
+                              help="Vom Agenten vorgeschlagen; ein anderes Sample kann gewählt werden.", key="example_" + control.digest()[:8])
+    sample = next(s for s in samples if s["sample_id"] == example_id)
+    ev_link = Linker(control, records).link(sample)
+    pop_link = Linker(control, pop_records).link(sample) if pop_records is not None else None
+    ev_row = ev_link["matches"][0] if len(ev_link["matches"]) == 1 else None
+    pop_row = pop_link["matches"][0] if pop_link and len(pop_link["matches"]) == 1 else None
+    x1, x2, x3 = st.columns(3)
+    with x1:
+        st.markdown("**① Stichprobe (intern)**")
+        st.caption(sample["sample_ref"])
+        kv([[k, sample[k]] for k in ["sample_id", "user_id", "system", "reference_id", "event_at"]])
+    with x2:
+        st.markdown("**② Population (Kunde)**")
+        if pop_records is None:
+            st.info("Keine Population hochgeladen (optional).")
+        elif pop_row:
+            st.caption(pop_row["_source"]["name"] + " / " + pop_row["_source"]["locator"])
+            kv([[k, text_value(v)] for k, v in pop_row.items() if not k.startswith("_") and text_value(v)])
+        else:
+            st.warning("Population: " + population_note(pop_link))
+    with x3:
+        st.markdown("**③ Nachweis (Kunde)**")
+        if ev_row:
+            st.caption(ev_row["_source"]["name"] + " / " + ev_row["_source"]["locator"])
+            kv([[k, text_value(v) if v is not None else ("⚠ " + ev_row["_errors"][k] if k in ev_row["_errors"] else "")]
+                for k, v in ev_row.items() if not k.startswith("_") and (v is not None or k in ev_row["_errors"])])
+        else:
+            st.warning(link_summary(ev_link) + ". Bitte ein anderes Beispiel wählen.")
+    keyrows = []
+    for k in control.match_fields:
+        a = text_value(sample.get(k))
+        b = text_value(pop_row.get(k)) if pop_row else ""
+        c_ = text_value(ev_row.get(k)) if ev_row else ""
+        same = lambda u, w: identity(u, control.id_case_sensitive) == identity(w, control.id_case_sensitive)
+        keyrows.append({"Schlüssel": k, "① Stichprobe": a, "② Population": b or "–", "③ Nachweis": c_ or "–",
+                        "Übereinstimmung": "✓" if c_ and same(a, c_) and (pop_records is None or (b and same(a, b))) else "✗"})
+    st.markdown("**Verknüpfung über die Schlüssel**")
+    st.dataframe(keyrows, hide_index=True, width="stretch")
+    if ev_row and ev_row["_source"]["name"] in files_by_name and ("." + suffix(ev_row["_source"]["name"]) in IMAGE_SUFFIXES or suffix(ev_row["_source"]["name"]) == "pdf"):
+        name_ = ev_row["_source"]["name"]
+        st.image(cached_preview(name_, files_by_name[name_], 1), caption=f"Original des Nachweises: {name_}", width=760)
+    example_ok = bool(ev_row) and st.checkbox(
+        f"Am Beispiel {example_id} geprüft: Stichprobe, Population und Nachweis sind korrekt verknüpft und die erkannten Werte stimmen "
+        "mit dem Original überein. Gleiche Logik für alle Nachweise übernehmen.",
+        key="example_ok_" + sha(json.dumps([control.digest(), sha(sample_raw), receipts], sort_keys=True, default=str).encode())[:16])
+
+# ------------------------------------------------------------------ 4. linking & start
+st.subheader("4 · Übersicht der Verknüpfung und Prüfung starten")
+preview, unlinked = link_preview(control, samples, records, pop_records)
 counts = Counter("ok" if p["Treffer"] == 1 and p["Hinweis"] == "Genau ein Treffer" else "none" if not p["Treffer"] else "check" for p in preview)
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Eindeutig verknüpft", counts["ok"])
@@ -564,15 +624,19 @@ st.caption(f"{len(records):,} vereinheitlichte Nachweiszeilen vollständig berü
            (f" · Berechtigungsliste: {len(roster)} Zeilen" if roster is not None else "") +
            ". Fehlende, mehrdeutige oder widersprüchliche Treffer bleiben in der Prüfung offen.")
 if control.uses_roster() and roster is None:
-    st.warning("Keine Berechtigungsliste zugeordnet: Berechtigungskriterien bleiben offen.")
+    st.error("Keine Berechtigungsliste hochgeladen bzw. zugeordnet: Das Kriterium «zum Zeitpunkt berechtigt» bleibt bei allen Samples offen. "
+             "Liste mit Person, Rolle, gültig ab/bis unter Schritt 2 hochladen.")
 reviewer = st.text_input("Name der prüfenden Person", key="reviewer")
 fingerprint = sha(json.dumps({"c": control.digest(), "s": sha(sample_raw), "r": receipts}, sort_keys=True, default=str).encode())[:16]
-confirmed = st.checkbox("Ich bestätige die Interpretation der Kontrolle sowie die Zuordnung und Verknüpfung der Nachweise.", key="final_ok_" + fingerprint)
-start = st.button("Prüfung starten", type="primary", disabled=not (confirmed and reviewer.strip() and llm),
+if not example_ok:
+    st.info("Bitte oben das Beispiel bestätigen.")
+start = st.button("Prüfung starten", type="primary", disabled=not (example_ok and reviewer.strip() and llm),
                   help="Die bestätigten Daten werden an Gemini gesendet. Je nach API-Tarif können Kosten entstehen.")
 if start:
     try:
-        case = FlexibleCase(control, samples, documents, records, confirm(receipts, reviewer), input_errors, roster=roster)
+        confirmed = [{**r, "confirmation": f"Am Beispiel {example_id} bestätigt (Stichprobe/Population/Nachweis)"} for r in receipts]
+        case = FlexibleCase(control, samples, documents, records, confirm(confirmed, reviewer), input_errors,
+                            roster=roster, population=pop_records)
     except (ValueError, TypeError) as exc:
         st.error(str(exc))
         st.stop()
@@ -596,34 +660,41 @@ st.subheader("5 · Ergebnis und Review")
 if case.agent_error:
     st.warning(case.agent_error + " Die regelbasierten Ergebnisse sind davon nicht betroffen und separat zu beurteilen.")
 else:
-    st.success("Prüflauf abgeschlossen. Einzelkriterien, Fundstellen und Briefing fachlich prüfen.")
+    st.success("Prüflauf abgeschlossen. Begründungen und Nachforderung fachlich prüfen.")
 counts = Counter(f["status"] for f in case.findings)
 for col, status in zip(st.columns(4), [OK, EXCEPTION, OPEN, OUTSIDE]):
     col.metric(STATUS_LABELS[status], counts[status])
 st.caption(f"Automatische Bearbeitung: {case.analysis_seconds:.1f} s; menschliche Bestätigungen und Review nicht enthalten.")
-tabs = st.tabs(["Ergebnisse je Stichprobe", "Einzelkriterien", "Fundstellen und Zuordnung", "Nachforderung", "Review und Export", "Ablaufprotokoll"])
+tabs = st.tabs(["Ergebnisse je Stichprobe", "Nachforderung (E-Mail)", "Review und Export", "Ablaufprotokoll"])
 with tabs[0]:
-    st.dataframe([{"sample_id": f["sample_id"], "reference_id": f["reference_id"], "user_id": f["user_id"], "system": f["system"],
-                   "Status": STATUS_LABELS.get(f["status"], f["status"]), "Verknüpfung": f.get("link", ""), "Begründung": f["reason"],
-                   "Fundstellen": "; ".join(s["name"] + " / " + s["locator"] for s in f["sources"][:5])} for f in case.findings],
-                 hide_index=True, width="stretch")
-    st.markdown("**Review-Briefing der KI (ungeprüft)**")
-    st.text(case.narrative or "–")
+    st.markdown("**Zusammenfassung**")
+    st.markdown(overview(case.findings, control))
+    st.dataframe([{"Sample": f["sample_id"], "Vorgang": f["reference_id"] or f["user_id"], "Status": STATUS_LABELS.get(f["status"], f["status"]),
+                   "Begründung": f.get("summary", f["reason"]),
+                   "Nachweis": "; ".join(dict.fromkeys(s["name"] for s in f["sources"]))} for f in case.findings],
+                 hide_index=True, width="stretch",
+                 column_config={"Begründung": st.column_config.TextColumn(width="large")})
+    with st.expander("Ergänzende Einschätzung der KI (ungeprüft)"):
+        st.markdown(case.narrative or "–")
 with tabs[1]:
-    st.dataframe([{"sample_id": f["sample_id"], "Kriterium": r["rule_id"], "Beschreibung": r["label"], "Status": STATUS_LABELS.get(r["status"], r["status"]),
-                   "Wert": text_value(r["left"]), "Vergleich": text_value(r["right"]), "Begründung": r["reason"]}
-                  for f in case.findings for r in f["rule_results"]], hide_index=True, width="stretch")
-    st.caption("Keine offene Regel wird als erfüllt ausgegeben. Manuelle Prüfpunkte bleiben offen, bis das Audit-Team sie beurteilt.")
+    st.caption("Entwurf, wird nicht automatisch versandt. Text anpassen, dann als Outlook-Entwurf öffnen.")
+    to = st.text_input("Empfänger (optional)", key="mail_to")
+    subject = st.text_input("Betreff", value=getattr(case, "request_subject", "Rückfragen Prüfnachweise"), key="mail_subject")
+    body = st.text_area("Text", value=case.request, height=420, key="mail_body_" + case.run_id[:8])
+    from email.message import EmailMessage
+    msg = EmailMessage()
+    msg["Subject"], msg["To"], msg["X-Unsent"] = subject, to, "1"
+    msg.set_content(body)
+    m1, m2 = st.columns(2)
+    m1.download_button("In Outlook öffnen (.eml herunterladen)", bytes(msg), file_name="Nachforderung.eml", mime="message/rfc822",
+                       help="Datei doppelklicken: Outlook öffnet einen neuen, bearbeitbaren Entwurf.")
+    from urllib.parse import quote
+    mailto = f"mailto:{quote(to)}?subject={quote(subject)}&body={quote(body)}"
+    if len(mailto) < 1900:
+        m2.link_button("Im Standard-Mailprogramm öffnen", mailto)
+    else:
+        m2.caption("Für den direkten Mail-Link ist der Text zu lang; bitte die .eml-Datei verwenden.")
 with tabs[2]:
-    st.dataframe(case.mappings, hide_index=True, width="stretch")
-    for d in case.documents.values():
-        with st.expander(f"{d.name} · {d.document_id} · {len(d.segments):,} Fundstellen".replace(",", "'")):
-            for issue in d.issues:
-                st.caption("⚠ " + issue)
-            st.dataframe([{"Fundstelle": k, "Inhalt": val} for k, val in d.segments.items()], hide_index=True, width="stretch", height=240)
-with tabs[3]:
-    st.text(case.request)
-with tabs[4]:
     st.caption("Demonstrationsreview ohne authentifizierte Rollen. Ergebnisse vor Sitzungsende herunterladen.")
     with st.form("review"):
         name = st.text_input("Reviewer", key="reviewer_name")
@@ -641,5 +712,5 @@ with tabs[4]:
             st.error(str(exc))
     st.download_button("Arbeitspapier, Importprotokoll und Ergebnisse herunterladen (ZIP)", export_zip(case),
                        file_name=f"ITGC_{case.run_id[:8]}.zip", mime="application/zip")
-with tabs[5]:
+with tabs[3]:
     st.dataframe(case.events, hide_index=True, width="stretch")

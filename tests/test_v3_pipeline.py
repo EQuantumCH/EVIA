@@ -228,7 +228,7 @@ def test_extra_unlabelled_columns_are_kept():
     assert list(table.columns.values()) == ["A", "B", "Ohne Überschrift 3"]
 
 
-def test_manual_checks_keep_samples_open():
+def test_manual_checks_stay_visible_at_control_level():
     spec = json.loads(json.dumps(SPEC))
     spec["manual_checks"] = [{"id": "M1", "text": "Qualität der fachlichen Prüfung", "reason": "nicht aus Daten ableitbar"}]
     c = control_from_spec(spec, DESCRIPTION)
@@ -237,8 +237,32 @@ def test_manual_checks_keep_samples_open():
     records, roster = split(imports)
     case = FlexibleCase(c, samples, [], records, confirm(receipts, "Test"), roster=roster)
     findings = {f["sample_id"]: f for f in case.precheck()}
-    assert findings["S001"]["status"] == OPEN and any(r["rule_id"] == "M1" for r in findings["S001"]["rule_results"])
-    assert findings["S016"]["status"] == EXCEPTION
+    assert findings["S001"]["status"] == OK and findings["S016"]["status"] == EXCEPTION
+    from audit_agent.flexible import overview
+    assert "Qualität der fachlichen Prüfung" in overview(case.findings, c)
+    mail = case.draft_request()
+    assert "Qualität der fachlichen Prüfung" in mail and "S016" in mail and "S001" not in mail
+    eml = case.request_eml().decode()
+    assert "X-Unsent: 1" in eml and "Subject:" in eml
+
+
+def test_short_reasons_are_readable():
+    c = control()
+    samples = load_fixed_samples((DEMO / "Stichprobe.csv").read_bytes(), c)
+    imports, receipts = load_demo_imports(c)
+    records, roster = split(imports)
+    case = FlexibleCase(c, samples, [], records, confirm(receipts, "Test"), roster=roster)
+    f = {x["sample_id"]: x for x in case.precheck()}
+    assert f["S001"]["summary"].startswith("Erfüllt")
+    assert "nicht berechtigt (damals: Developer)" in f["S017"]["summary"]
+    assert "Uhrzeit fehlt" in f["S022"]["summary"]
+    assert "anderem System" in f["S023"]["summary"]
+    assert all(len(x["summary"]) < 260 for x in f.values())
+    # without authorization list: clear single reason
+    case2 = FlexibleCase(c, samples, [], records, confirm(receipts, "Test"), roster=None)
+    g = {x["sample_id"]: x for x in case2.precheck()}
+    assert "Berechtigungsliste fehlt" in g["S001"]["summary"]
+    assert case2.draft_request().count("Berechtigungsliste") == 1
 
 
 def test_agent_tool_pages_all_sample_evidence_and_declares_for_adk():

@@ -14,11 +14,15 @@ Kriterien je Stichprobenposition; das Audit-Team bestätigt jeden Schritt und en
    Kundennachweise (Excel, CSV, PDF mit Text oder Scan, PNG/JPG-Screenshots, TXT/MD/DOCX), optional Kontext.
 3. **«Nachweise mit KI analysieren»**: Tabellen werden vollständig per Code eingelesen (Titelzeilen,
    eigene Spaltennamen, Zusatzspalten, getrennte Datum-/Uhrzeitspalten, Zeitzonenspalte); die KI sieht nur
-   Spaltenköpfe und Beispielwerte. PDF/Bilder: Original oben, abgeleitete Daten mit Fundstelle darunter.
-   Unsichere Werte werden nicht als Fakten übernommen, ausser der Prüfer bestätigt sie.
-4. **Verknüpfung bestätigen**: exakte Schlüssel (System + Vorgangs-/Benutzer-ID), Vorschau je Sample
-   (Treffer, Duplikate, andere Systeme, unvollständige Schlüssel) → «Prüfung starten».
-5. **Ergebnis**, Einzelkriterien, Fundstellen, Nachforderungsentwurf, Review und ZIP-Export.
+   Spaltenköpfe und Beispielwerte. PDF/Bilder werden von der KI gelesen; unsichere Werte gelten nicht als Fakt.
+   Rollen je Datei: Vorgangsnachweis, **Population**, Berechtigungsliste oder Kontext.
+   **Einmalige Bestätigung an einem Beispiel**: Stichprobe ↔ Population ↔ Nachweis nebeneinander mit
+   Schlüsselabgleich und Original darunter. Details je Datei sind optional anpassbar.
+4. **Verknüpfungsübersicht** je Sample (Population, Treffer, Duplikate, andere Systeme) → «Prüfung starten».
+5. **Ergebnis**: Zusammenfassung und kurze Begründung je Sample, Nachforderung als E-Mail-Entwurf
+   (Download als .eml öffnet in Outlook einen bearbeitbaren Entwurf), Review und ZIP-Export.
+   Manuelle Prüfpunkte (nicht automatisierbar) werden auf Kontrollebene gelistet und nachgefordert,
+   sie verändern den Sample-Status nicht.
 
 Unterstützte Regeltypen: Wert vorhanden, Vergleiche, Listen, Zeitreihenfolge, Frist in Stunden und
 **Berechtigung zum Zeitpunkt** (`authorized_at`, gegen eine Rollenliste mit Gültigkeiten).

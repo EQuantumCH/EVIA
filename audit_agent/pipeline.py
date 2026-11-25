@@ -53,4 +53,9 @@ def split(imports):
     return evidence, roster
 
 
+def population(imports):
+    parts = [recs for role, recs in imports if role == "population"]
+    return [r for recs in parts for r in recs] if parts else None
+
+
 __all__ = ["mapping_from_proposal", "import_table", "import_extraction", "confirm", "split", "ROSTER_FIELDS"]

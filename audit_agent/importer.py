@@ -393,7 +393,7 @@ def normalize_table(table, fields, mapping, options):
     for source in table.rows:
         row = {"_precision": {}, "_errors": {}, "_source": {
             "document_id": table.document_id, "name": table.name,
-            "locator": table.locator(source), "sha256": table.sha256,
+            "locator": table.locator(source), "sha256": table.sha256, "kind": table.kind,
         }}
         for extra in ["_quote", "_verification"]:
             if source.get(extra):

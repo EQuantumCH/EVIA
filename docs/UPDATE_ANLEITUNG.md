@@ -6,7 +6,11 @@
 - Keine 80'000-Zeichen-Grenze mehr: Tabellen bis 100'000 Zeilen / 100 Spalten / 20 MB werden vollständig
   verarbeitet. Grenzen lösen eine sichtbare Fehlermeldung aus, nie eine stille Kürzung.
 - Neue Nachweisformate: PDF (Text und Scan), PNG/JPG, TXT/MD/DOCX, mit Vorschau und Fundstellen.
-- Neue Regel «zum Zeitpunkt berechtigt» gegen eine Berechtigungsliste.
+- Neue Regel «zum Zeitpunkt berechtigt» gegen eine Berechtigungsliste. **Die Berechtigungsliste muss als
+  Kundennachweis mit hochgeladen werden**, sonst bleibt dieses Kriterium bei allen Samples offen.
+- Schritt 3: nur noch eine Bestätigung an einem Beispiel (Stichprobe ↔ Population ↔ Nachweis).
+- Schritt 5: kurze Begründungen, Zusammenfassung, Nachforderung als Outlook-Entwurf (.eml);
+  Tabs «Einzelkriterien» und «Fundstellen» entfernt (Details weiterhin im ZIP-Export).
 - Neue Dateien: `audit_agent/interpret.py`, `audit_agent/pipeline.py`, `scripts/generate_demo.py`,
   `data/demo/*`, `tests/*`. Entfernt: `data/leavers|joiners|changes|approvals|configuration`,
   `generate_examples.py`. Neue Abhängigkeit: `pypdfium2` (PDF-Vorschau).
@@ -38,7 +42,8 @@ Variante B (Web-Upload): Im Branch `version2` die geänderten Dateien hochladen
    hochladen, Policy als Kontext.
 3. «Nachweise mit KI analysieren», Zuordnungen und Vorschau prüfen und bestätigen.
 4. Name erfassen, Verknüpfung bestätigen, «Prüfung starten».
-   Richtwert: 17 erfüllt, 3 Ausnahmen, 5 offen. Abweichungen der KI (z.B. andere Zuordnung) in der
+   Richtwert: 17 erfüllt, 3 Ausnahmen, 5 offen. SAP-Testfall (Ordner testfall-sap-changes, mit
+   Berechtigungsliste und Population): 5 erfüllt, 4 Ausnahmen, 1 offen. Abweichungen der KI (z.B. andere Zuordnung) in der
    Oberfläche korrigieren und für Folie 15 (Golden Set) dokumentieren.
 
 Hinweis: Nur synthetische Daten verwenden; Inhalte werden an Gemini gesendet.

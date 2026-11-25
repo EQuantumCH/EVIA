@@ -46,7 +46,8 @@ ROSTER_FIELDS = {
     "valid_to": {"type": "datetime", "label": "Gültig bis", "aliases": ["gültig bis", "valid to", "bis", "Ende", "End", "Austritt aus Rolle"]},
     "system": {"type": "id", "label": "System (optional)", "aliases": ["Applikation", "Application", "Zielsystem"]},
 }
-ROLES = {"evidence": "Vorgangsnachweis (zu Stichprobe)", "roster": "Berechtigungs-/Rollenliste", "context": "Nur Kontext (keine Regelprüfung)"}
+ROLES = {"evidence": "Vorgangsnachweis (zu Stichprobe)", "population": "Population / Grundgesamtheit",
+         "roster": "Berechtigungs-/Rollenliste", "context": "Nur Kontext (keine Regelprüfung)"}
 
 
 @dataclass
@@ -414,6 +415,10 @@ def evaluate_authorization(rule, control, sample, record, roster):
     else:
         result["status"] = EXCEPTION
         result["reason"] = "Zum Zeitpunkt keine gültige Berechtigung mit geforderter Rolle: " + "; ".join(describe(r) for r in other[:3])
+        held = [r for r in other if r.get("valid_from") and _bound(r["valid_from"], r["_precision"].get("valid_from"), zone, False) <= at_dt
+                and (not r.get("valid_to") or at_dt <= _bound(r["valid_to"], r["_precision"].get("valid_to"), zone, True))]
+        role_then = text_value(held[0].get("role")) if held else "keine gültige Rolle"
+        result["short"] = f"{person} am {local_time(at, control.timezone)[:10]} nicht berechtigt (damals: {role_then})"
     return result
 
 
@@ -562,32 +567,68 @@ def link_summary(link):
     return "; ".join(notes) or "Genau ein Treffer"
 
 
-def link_preview(control, samples, records):
+def link_preview(control, samples, records, population=None):
     linker = Linker(control, records)
+    pop = Linker(control, population) if population is not None else None
     rows = []
     for s in samples:
         link = linker.link(s)
         rows.append({"sample_id": s["sample_id"], "user_id": s["user_id"], "system": s["system"],
-                     "reference_id": s["reference_id"], "Treffer": len(link["matches"]),
+                     "reference_id": s["reference_id"],
+                     **({"In Population": population_note(pop.link(s))} if pop else {}),
+                     "Treffer": len(link["matches"]),
                      "Fundstellen": "; ".join(f"{r['_source']['name']} / {r['_source']['locator']}" for r in link["matches"][:6]) + (" …" if len(link["matches"]) > 6 else ""),
                      "Hinweis": link_summary(link)})
     return rows, len(linker.unlinked(records))
 
 
+def population_note(link):
+    n = len(link["matches"])
+    if n == 1:
+        r = link["matches"][0]
+        return "ja · " + r["_source"]["name"] + " / " + r["_source"]["locator"]
+    if n > 1:
+        return f"mehrdeutig ({n} Zeilen)"
+    if link["other_system"]:
+        return "nur in anderem System"
+    return "nicht gefunden"
+
+
+def pick_example(control, samples, records, population=None):
+    """Representative sample for the one-time confirmation: unique evidence hit, preferably from a
+    PDF/screenshot (hardest to read) and present in the population."""
+    linker = Linker(control, records)
+    pop = Linker(control, population) if population is not None else None
+    best, best_score = None, -1
+    for s in samples:
+        link = linker.link(s)
+        if len(link["matches"]) != 1:
+            continue
+        row = link["matches"][0]
+        score = 1 + (2 if row["_source"].get("kind") == "KI_ERKENNUNG" else 0) + (1 if not row["_errors"] else 0)
+        if pop and len(pop.link(s)["matches"]) == 1:
+            score += 2
+        if score > best_score:
+            best, best_score = s["sample_id"], score
+    return best or (samples[0]["sample_id"] if samples else None)
+
+
 class FlexibleCase(AuditCase):
     flexible = True
 
-    def __init__(self, control, samples, documents, records, receipts, input_errors=None, roster=None):
+    def __init__(self, control, samples, documents, records, receipts, input_errors=None, roster=None, population=None):
         if not receipts or any(not r.get("confirmed_by") or not r.get("confirmed_at") for r in receipts):
             raise ValueError("Jeder Kundenimport benötigt eine dokumentierte menschliche Bestätigung.")
         super().__init__(control, samples, documents, input_errors)
         self.records, self.imports = records, receipts
         self.roster = roster
+        self.population = population
         self.log("Interpretation und Importzuordnungen bestätigt", "complete", "human",
                  {"control_digest": control.digest(), "imports": receipts})
 
     def dataset_digest(self):
-        data = {"base": super().dataset_digest(), "records": self.records, "roster": self.roster, "imports": self.imports}
+        data = {"base": super().dataset_digest(), "records": self.records, "roster": self.roster,
+                "population": self.population, "imports": self.imports}
         return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
     def sample_evidence(self):
@@ -611,6 +652,7 @@ class FlexibleCase(AuditCase):
         c = self.control
         norm = lambda x: identity(x, c.id_case_sensitive)
         linker = Linker(c, self.records)
+        pop = Linker(c, self.population) if self.population is not None else None
         findings = []
         for sample in self.samples:
             f = {"sample_id": sample["sample_id"], "user_id": sample["user_id"], "employee_id": sample["user_id"],
@@ -661,15 +703,20 @@ class FlexibleCase(AuditCase):
                     f["reason"] = "Exportstichtag liegt in der Zukunft."
                 else:
                     results = [evaluate_rule(rule, c, sample, merged, self.roster) for rule in c.rules]
+                    if pop:
+                        plink = pop.link(sample)
+                        note = population_note(plink)
+                        results.insert(0, {"rule_id": "POP", "label": "Sample in Population enthalten", "left": sample["reference_id"] or sample["user_id"],
+                                           "right": None, "status": OK if note.startswith("ja") else OPEN,
+                                           "reason": "Population: " + note + ("" if note.startswith("ja") else ". Vollständigkeit/Herkunft der Stichprobe klären.")})
                     for r in results:
                         f["sources"] += r.pop("sources", [])
-                    results += [{"rule_id": m["id"], "label": m["text"], "status": OPEN, "left": None, "right": None,
-                                 "reason": "Manueller Prüfpunkt: " + m["reason"]} for m in c.manual_checks]
                     f["rule_results"] = results
                     states = {r["status"] for r in results}
                     f["status"] = EXCEPTION if EXCEPTION in states else OPEN if OPEN in states else OK
                     f["reason"] = prefix + "; ".join(r["label"] + ": " + r["reason"] for r in results)
                     f["elapsed_hours"] = next((r["elapsed_hours"] for r in results if "elapsed_hours" in r), None)
+            f["summary"] = summarize_finding(f, c)
             findings.append(f)
         self.findings = findings
         self.log("Prüfkriterien angewendet", "complete", "rule_engine",
@@ -678,16 +725,196 @@ class FlexibleCase(AuditCase):
         return findings
 
     def draft_request(self):
+        """Short e-mail draft with concrete questions to the client (never sent by the tool)."""
         if self.findings is None:
             self.precheck()
-        lines = [f"ENTWURF zur fachlichen Freigabe – {self.control.title}", "Guten Tag", "",
-                 "Bitte folgende Sachverhalte und Nachweise zur angegebenen Kontrolle ergänzen:"]
+        c = self.control
+        general, per_sample = [], []
+        if c.uses_roster() and self.roster is None:
+            general.append("Bitte die Berechtigungsliste mit Rolle sowie «gültig ab / gültig bis» je Person für den Prüfzeitraum zustellen.")
+        for m in c.manual_checks:
+            general.append(f"{m['text']}: Bitte Nachweis bzw. kurze Erläuterung zustellen.")
         for f in self.findings:
-            if f["status"] in {OPEN, EXCEPTION}:
-                lines.append(f"- Sample {f['sample_id']} / {f['user_id']} / {f['reference_id']} / {f['system']}: {f['reason']}")
-        if not any(f["status"] in {OPEN, EXCEPTION} for f in self.findings):
-            lines.append("Keine positionsbezogene Nachforderung aus den bestätigten Prüfkriterien.")
-        lines.append("Herkunft, Vollständigkeit und Verlässlichkeit der Originalexporte sind separat zu beurteilen. Dieser Entwurf wurde nicht versandt.")
+            if f["status"] not in {OPEN, EXCEPTION}:
+                continue
+            ref = f.get("reference_id") or f.get("user_id")
+            questions = []
+            results = f.get("rule_results") or []
+            if not results:
+                reason = f["reason"]
+                if reason.startswith("Kein Nachweis"):
+                    questions.append("Bitte den Nachweis (z.B. Systemauszug oder Screenshot) zustellen" + (
+                        "; vorhanden ist nur ein Eintrag in einem anderen System." if "anderem System" in reason else "."))
+                elif reason.startswith("Widersprüchliche"):
+                    questions.append("Die Unterlagen enthalten widersprüchliche Angaben. Welche Angabe ist korrekt? Bitte mit Systemhistorie belegen.")
+                else:
+                    questions.append("Bitte die Zuordnung des Nachweises zu diesem Vorgang klären.")
+            missing_labels = [r["label"] for r in results if r["status"] == OPEN and short_rule(r, c).endswith(": Angabe fehlt im Nachweis")]
+            if missing_labels:
+                questions.append("Bitte Nachweis zustellen zu: " + ", ".join(missing_labels) + ".")
+            for r in results:
+                if r["status"] == OPEN and r["label"] in missing_labels:
+                    continue
+                if r["status"] == EXCEPTION:
+                    questions.append(f"Feststellung: {short_rule(r, c)}. Bitte um Stellungnahme und allfällige weitere Nachweise.")
+                elif r["status"] == OPEN and "Berechtigungsliste fehlt" not in short_rule(r, c):
+                    phrase = short_rule(r, c)
+                    if "nur Datum" in phrase:
+                        questions.append(f"{r['label']}: Nur Datum vorhanden. Bitte die Uhrzeit inkl. Zeitzone belegen.")
+                    elif "fehlt" in phrase or "unsicher" in phrase:
+                        questions.append(f"{r['label']}: Angabe fehlt oder ist nicht eindeutig lesbar. Bitte Nachweis zustellen.")
+                    elif r["rule_id"] == "POP":
+                        questions.append("Vorgang ist in der gelieferten Population nicht eindeutig enthalten. Bitte Vollständigkeit bestätigen.")
+                    else:
+                        questions.append(f"{phrase}. Bitte erläutern.")
+            if questions:
+                per_sample.append((f"{f['sample_id']} · {ref}", list(dict.fromkeys(questions))))
+        subject = f"Rückfragen Prüfnachweise – {c.title}"
+        lines = ["Guten Tag", "", f"Im Rahmen unserer Prüfung «{c.title}» haben wir die zugestellten Nachweise gesichtet. "
+                 "Für den Abschluss bitten wir um folgende Ergänzungen:", ""]
+        n = 0
+        if general:
+            lines.append("Allgemein")
+            for q in general:
+                n += 1
+                lines.append(f"{n}. {q}")
+            lines.append("")
+        for head, questions in per_sample:
+            lines.append(head)
+            for q in questions:
+                n += 1
+                lines.append(f"{n}. {q}")
+            lines.append("")
+        if not n:
+            lines.append("Aus unserer Sicht sind aktuell keine Ergänzungen nötig.")
+            lines.append("")
+        lines += ["Vielen Dank für die Rückmeldung bis [Datum].", "", "Freundliche Grüsse", "[Name]"]
+        self.request_subject = subject
         self.request = "\n".join(lines)
-        self.log("Nachforderung entwerfen", "complete", "workflow")
+        self.log("Nachforderung entwerfen", "complete", "workflow", {"questions": n})
         return self.request
+
+    def request_eml(self, to: str = "") -> bytes:
+        """Unsent Outlook draft (.eml with X-Unsent: 1): opens in Outlook as a new, editable message."""
+        from email.message import EmailMessage
+        if not self.request:
+            self.draft_request()
+        msg = EmailMessage()
+        msg["Subject"] = getattr(self, "request_subject", "Rückfragen Prüfnachweise")
+        msg["To"] = to
+        msg["X-Unsent"] = "1"
+        msg.set_content(self.request)
+        return bytes(msg)
+
+
+# ---------------------------------------------------------------- short, readable reasons
+
+def local_time(value, zone_name="Europe/Zurich"):
+    """ISO timestamp -> '08.01.2026 09:42' in the control time zone (for people, not for checks)."""
+    try:
+        dt = parse_time(value).astimezone(ZoneInfo(zone_name))
+        return dt.strftime("%d.%m.%Y %H:%M")
+    except (ValueError, TypeError):
+        return text_value(value)
+
+
+def short_rule(r, control):
+    """One short phrase why a single criterion is not met (or met)."""
+    label, reason, status = r["label"], r.get("reason", ""), r["status"]
+    if status == OK:
+        return label
+    if r.get("short"):
+        return r["short"]
+    fmt = lambda v: local_time(v, control.timezone) if isinstance(v, str) and re.match(r"\d{4}-\d{2}-\d{2}T", v) else text_value(v)
+    if reason.startswith("Manueller Prüfpunkt"):
+        return f"{label}: manuell zu prüfen"
+    if "Keine bestätigte Berechtigungsliste" in reason:
+        return f"{label}: Berechtigungsliste fehlt"
+    if "Person nicht in der bestätigten Berechtigungsliste" in reason:
+        return f"{label}: {text_value(r.get('left'))} nicht in Berechtigungsliste"
+    if "Berechtigung nicht eindeutig" in reason:
+        return f"{label}: Berechtigung nicht eindeutig"
+    if "Person oder Zeitpunkt fehlt" in reason or "Benötigter Wert fehlt" in reason or "Vergleichswert fehlt" in reason:
+        return f"{label}: Angabe fehlt im Nachweis"
+    if "Nur Datum vorhanden" in reason:
+        return f"{label}: nur Datum, Uhrzeit fehlt"
+    if reason.startswith("Konvertierung unklar"):
+        return f"{label}: Angabe unsicher/unleserlich"
+    left, right = r.get("left"), r.get("right")
+    if left not in (None, "") and right not in (None, ""):
+        op = next((x["op"] for x in control.rules if x["id"] == r["rule_id"]), "")
+        if op in {"before", "on_or_before"}:
+            return f"{label} nicht erfüllt: {fmt(left)} liegt nach {fmt(right)}"
+        if op in {"after", "on_or_after"}:
+            return f"{label} nicht erfüllt: {fmt(left)} liegt vor {fmt(right)}"
+        if op == "not_equals":
+            return f"{label} verletzt: beide {fmt(left)}"
+        if op == "equals":
+            return f"{label} nicht erfüllt: {fmt(left)} statt {fmt(right)}"
+        if op == "within_hours":
+            return f"{label} nicht erfüllt: {r.get('elapsed_hours', '?')} h"
+        return f"{label} nicht erfüllt ({fmt(left)} / {fmt(right)})"
+    return f"{label} nicht erfüllt"
+
+
+def _group_missing(phrases):
+    """'A: Angabe fehlt im Nachweis', 'B: Angabe fehlt im Nachweis' -> 'Angaben fehlen im Nachweis (A, B)'."""
+    marker = ": Angabe fehlt im Nachweis"
+    missing = [p[:-len(marker)] for p in phrases if p.endswith(marker)]
+    rest = [p for p in phrases if not p.endswith(marker)]
+    if len(missing) > 1:
+        rest.insert(0, "Angaben fehlen im Nachweis (" + ", ".join(missing) + ")")
+    elif missing:
+        rest.insert(0, missing[0] + marker)
+    return rest
+
+
+def summarize_finding(f, control):
+    """Short German explanation of the status of one sample."""
+    status = f["status"]
+    if status == OUTSIDE:
+        if control.system and identity(f["system"]) != identity(control.system):
+            return f"Ausserhalb Scope: System {f['system']} statt {control.system}."
+        return "Ausserhalb Scope: Ereignis liegt ausserhalb der Prüfperiode."
+    results = f.get("rule_results") or []
+    if not results:
+        reason = f["reason"]
+        if reason.startswith("Kein Nachweis"):
+            text = "Offen: kein Nachweis zu " + (f.get("reference_id") or f.get("user_id")) + " gefunden"
+            if "anderem System" in reason:
+                text += " (nur in anderem System vorhanden)"
+            return text + " – nachfordern."
+        if reason.startswith("Widersprüchliche"):
+            fields = reason.split(":", 1)[1].split(".", 1)[0].strip()
+            return f"Offen: widersprüchliche Nachweise ({fields}) – Historie klären."
+        if reason.startswith("Zusätzlich"):
+            return "Offen: Zuordnung mehrdeutig (Zeilen ohne vollständigen Schlüssel)."
+        if reason.startswith("Nicht alle"):
+            return "Offen: nicht alle Dateien lesbar."
+        return "Offen: " + reason.split(".")[0] + "."
+    exc = [short_rule(r, control) for r in results if r["status"] == EXCEPTION]
+    opn = _group_missing([short_rule(r, control) for r in results if r["status"] == OPEN])
+    if status == EXCEPTION:
+        return "Ausnahme: " + "; ".join(exc) + "." + (" Zusätzlich offen: " + "; ".join(opn) + "." if opn else "")
+    if status == OPEN:
+        return "Offen: " + "; ".join(opn) + " – nachfordern bzw. klären."
+    return f"Erfüllt: alle {len(results)} Kriterien."
+
+
+def overview(findings, control):
+    """Deterministic short summary grouped by status (shown above the AI briefing)."""
+    from collections import Counter
+    counts = Counter(f["status"] for f in findings)
+    lines = [f"{counts[OK]} erfüllt · {counts[EXCEPTION]} Ausnahmen · {counts[OPEN]} offen · {counts[OUTSIDE]} ausserhalb Scope"]
+    for status, title in [(EXCEPTION, "Ausnahmen"), (OPEN, "Offen"), (OUTSIDE, "Ausserhalb Scope")]:
+        items = [f for f in findings if f["status"] == status]
+        if items:
+            lines.append(f"\n**{title}**")
+            lines += [f"- **{f['sample_id']}** ({f.get('reference_id') or f.get('user_id')}): {f['summary'].split(':', 1)[1].strip()}" for f in items]
+    ok = [f["sample_id"] for f in findings if f["status"] == OK]
+    if ok:
+        lines.append("\n**Erfüllt:** " + ", ".join(ok))
+    if control.manual_checks:
+        lines.append("\n**Manuell auf Kontrollebene zu prüfen** (nicht automatisiert, nicht im Sample-Status enthalten)")
+        lines += [f"- {m['text']}: {m['reason']}" for m in control.manual_checks]
+    return "\n".join(lines)
