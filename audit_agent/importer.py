@@ -1,4 +1,9 @@
-"""Reviewed table imports with explicit types, provenance and no fuzzy identity joins."""
+"""Reviewed table imports with explicit types, provenance and no fuzzy identity joins.
+
+Version 3: complete tables (no character limit), title rows, extra columns,
+separate date/time columns and per-row time zones. Nothing is truncated silently:
+every limit raises a visible error.
+"""
 from __future__ import annotations
 
 import csv
@@ -8,12 +13,15 @@ import json
 import re
 import unicodedata
 import zipfile
-from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from collections import Counter
+from dataclasses import dataclass, field as dc_field
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
-from .core import Document, MAX_BYTES, MAX_ROWS
+from .core import Document, MAX_BYTES, MAX_ROWS, MAX_COLUMNS
+
+TABLE_SUFFIXES = {"xlsx", "xlsm", "csv"}
 
 
 def text_value(value):
@@ -21,6 +29,8 @@ def text_value(value):
         return ""
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
     return str(value).strip()
 
 
@@ -37,9 +47,9 @@ def identity(value, case_sensitive=False):
 
 def _workbook(raw):
     if len(raw) > MAX_BYTES:
-        raise ValueError("Excel: maximal 5 MiB.")
+        raise ValueError(f"Excel: maximal {MAX_BYTES // (1024 * 1024)} MiB je Datei.")
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        if sum(i.file_size for i in archive.infolist()) > 25 * 1024 * 1024:
+        if sum(i.file_size for i in archive.infolist()) > 8 * MAX_BYTES:
             raise ValueError("Excel: entpackter Inhalt zu gross.")
     from openpyxl import load_workbook
     return load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
@@ -53,6 +63,37 @@ def sheet_names(raw):
         wb.close()
 
 
+def decode_csv(raw, encoding="utf-8-sig"):
+    try:
+        return raw.decode(encoding)
+    except UnicodeDecodeError:
+        if encoding != "cp1252":
+            return raw.decode("cp1252")
+        raise
+
+
+def csv_dialect(decoded):
+    """Choose the delimiter that is most consistent over the first lines.
+
+    csv.Sniffer fails on files with title rows; counting is more robust.
+    """
+    lines = [line for line in decoded.splitlines()[:60] if line.strip()]
+    best, best_score = ",", -1
+    for delimiter in [";", ",", "\t", "|"]:
+        counts = [line.count(delimiter) for line in lines]
+        nonzero = [c for c in counts if c]
+        if not nonzero:
+            continue
+        mode, freq = Counter(nonzero).most_common(1)[0]
+        score = freq * 100 + mode
+        if score > best_score:
+            best, best_score = delimiter, score
+
+    class Dialect(csv.excel):
+        delimiter = best
+    return Dialect
+
+
 @dataclass
 class RawTable:
     name: str
@@ -62,98 +103,113 @@ class RawTable:
     columns: dict
     rows: list
     epoch: datetime | None = None
+    kind: str = "BESTAETIGTE_TABELLE"
+    meta: dict = dc_field(default_factory=dict)
 
     @property
     def document_id(self):
         suffix = hashlib.sha256(self.sheet.encode()).hexdigest()[:6]
         return "E-" + self.sha256[:12] + "-" + suffix
 
-    def preview(self, limit=12):
-        return [{"Quellzeile": row["_row"], **{f"{k} · {v}": text_value(row.get(k)) for k, v in self.columns.items()}}
-                for row in self.rows[:limit]]
+    def locator(self, row):
+        return row.get("_locator") or f"{self.sheet}!Zeile {row['_row']}"
+
+    def preview(self, limit=None):
+        rows = self.rows if limit is None else self.rows[:limit]
+        return [{"Fundstelle": self.locator(row), **{f"{k} · {v}": text_value(row.get(k)) for k, v in self.columns.items()}}
+                for row in rows]
 
     def document(self):
+        """Full table as segments. The agent pages through it explicitly; no character cap."""
         segments = {}
         for row in self.rows:
-            locator = f"{self.sheet}!Zeile {row['_row']}"
-            segments[locator] = json.dumps({f"{k} · {v}": text_value(row.get(k)) for k, v in self.columns.items()}, ensure_ascii=False)
-        if sum(len(v) for v in segments.values()) > 80000:
-            raise ValueError("Tabellentext zu gross. Maximal 80000 Zeichen je Tabelle; Datei fachlich aufteilen.")
-        return Document(self.document_id, self.name, self.sha256, "BESTAETIGTE_TABELLE", segments, [], [])
+            segments[self.locator(row)] = json.dumps({f"{k} · {v}": text_value(row.get(k)) for k, v in self.columns.items()}, ensure_ascii=False)
+        return Document(self.document_id, self.name, self.sha256, self.kind, segments, [], [])
 
 
-def read_table(name, raw, sheet=None, header_row=1, encoding="utf-8-sig"):
-    if len(raw) > MAX_BYTES or not 1 <= int(header_row) <= 50:
-        raise ValueError("Maximal 5 MiB; Überschriftenzeile zwischen 1 und 50 wählen.")
+def raw_rows(name, raw, sheet=None, encoding="utf-8-sig", max_rows=None):
+    """Return (sheet, list of value lists, epoch) for CSV/XLSX."""
+    if len(raw) > MAX_BYTES:
+        raise ValueError(f"{name}: maximal {MAX_BYTES // (1024 * 1024)} MiB je Datei.")
     suffix = name.rsplit(".", 1)[-1].lower()
-    rows, epoch = [], None
-    if suffix == "xlsx":
+    if suffix in {"xlsx", "xlsm"}:
         wb = _workbook(raw)
         try:
             ws = wb[sheet or wb.sheetnames[0]]
-            if (ws.max_row or 0) > MAX_ROWS + 50 or (ws.max_column or 0) > 50:
-                raise ValueError("Excel: maximal 1000 Datenzeilen und 50 Spalten; Datei aufteilen.")
+            if max_rows is None and ((ws.max_row or 0) > MAX_ROWS + 100 or (ws.max_column or 0) > MAX_COLUMNS):
+                raise ValueError(f"Excel: maximal {MAX_ROWS:,} Datenzeilen und {MAX_COLUMNS} Spalten je Blatt; Datei aufteilen.".replace(",", "'"))
             epoch = wb.epoch
             materialized = []
-            for cells in ws.iter_rows():
+            for cells in ws.iter_rows(max_row=max_rows):
                 values = []
                 for cell in cells:
-                    v = cell.value
-                    fmt = re.sub(r'"[^"]*"', '', cell.number_format or '').lower()
+                    v = getattr(cell, "value", None)
+                    fmt = re.sub(r'"[^"]*"', '', getattr(cell, "number_format", None) or '').lower()
                     if isinstance(v, datetime) and not any(x in fmt for x in ["h", "s"]):
                         v = v.date()  # A date-only cell does not prove an exact midnight timestamp.
                     elif isinstance(v, (int, float)) and not isinstance(v, bool) and re.fullmatch(r"0{2,20}", fmt) and int(v) == v:
                         v = f"{int(v):0{len(fmt)}d}"  # Preserve explicitly formatted leading zeroes in IDs.
                     values.append(v)
+                while values and values[-1] in (None, ""):
+                    values.pop()
                 materialized.append(values)
-            sheet = ws.title
+            return ws.title, materialized, epoch
         finally:
             wb.close()
-    elif suffix == "csv":
-        decoded = raw.decode(encoding)
-        try:
-            dialect = csv.Sniffer().sniff(decoded[:4096], delimiters=",;\t")
-        except csv.Error:
-            dialect = csv.excel
-        materialized = list(csv.reader(io.StringIO(decoded), dialect))
-        sheet = "CSV"
-    else:
-        raise ValueError("Strukturierter Kundenimport unterstützt CSV und XLSX.")
+    if suffix == "csv":
+        decoded = decode_csv(raw, encoding)
+        rows = list(csv.reader(io.StringIO(decoded), csv_dialect(decoded)))
+        return "CSV", rows[:max_rows] if max_rows else rows, None
+    raise ValueError("Strukturierter Import unterstützt CSV und XLSX.")
+
+
+def read_table(name, raw, sheet=None, header_row=1, encoding="utf-8-sig"):
+    if not 1 <= int(header_row) <= 50:
+        raise ValueError("Überschriftenzeile zwischen 1 und 50 wählen.")
+    sheet, materialized, epoch = raw_rows(name, raw, sheet, encoding)
     if len(materialized) < header_row:
         raise ValueError("Die gewählte Überschriftenzeile existiert nicht.")
     from openpyxl.utils import get_column_letter
     header = materialized[header_row - 1]
-    if not header or len(header) > 50:
-        raise ValueError("Keine Überschriften oder mehr als 50 Spalten.")
-    columns = {get_column_letter(i + 1): text_value(v) or f"Ohne Überschrift {i+1}" for i, v in enumerate(header)}
-    for number, values in enumerate(materialized[header_row:], header_row + 1):
+    if not any(text_value(v) for v in header):
+        raise ValueError("Die gewählte Überschriftenzeile ist leer.")
+    body = materialized[header_row:]
+    width = max([len(header)] + [len(v) for v in body])
+    if width > MAX_COLUMNS:
+        raise ValueError(f"Mehr als {MAX_COLUMNS} Spalten.")
+    # Extra data cells without a heading stay visible as their own columns.
+    columns = {get_column_letter(i + 1): (text_value(header[i]) if i < len(header) else "") or f"Ohne Überschrift {i+1}" for i in range(width)}
+    rows = []
+    for number, values in enumerate(body, header_row + 1):
         if not any(text_value(v) for v in values):
             continue
-        if len(values) > len(header) and any(text_value(v) for v in values[len(header):]):
-            raise ValueError(f"Zeile {number}: mehr Daten als Überschriften.")
         if len(rows) >= MAX_ROWS:
-            raise ValueError("Maximal 1000 nichtleere Datenzeilen pro Tabelle.")
+            raise ValueError(f"Mehr als {MAX_ROWS} nichtleere Datenzeilen; Datei aufteilen. Es wird nichts abgeschnitten.")
         rows.append({"_row": number, **{key: values[i] if i < len(values) else None for i, key in enumerate(columns)}})
     if not rows:
         raise ValueError("Keine Daten unterhalb der Überschriften.")
     return RawTable(name, hashlib.sha256(raw).hexdigest(), sheet, header_row, columns, rows, epoch)
 
 
+def _aliases(field, spec):
+    return {name_key(x) for x in [field, spec.get("label", field), *spec.get("aliases", [])] if name_key(x)}
+
+
 def suggest_columns(table, fields):
     """Rank headers and value profiles. Suggestions are not accepted mappings."""
     result = {}
     for field, spec in fields.items():
-        aliases = {name_key(x) for x in [field, spec.get("label", field), *spec.get("aliases", [])]}
+        aliases = _aliases(field, spec)
         ranked = []
         for col, header in table.columns.items():
             key = name_key(header)
             score, reason = 0, "Keine eindeutige Namenszuordnung"
             if key in aliases:
                 score, reason = 100, "Spaltenname entspricht einem bekannten Alias"
-            elif any(len(a) >= 4 and (a in key or key in a) for a in aliases if key):
+            elif key and any(len(a) >= 4 and (a in key or key in a) for a in aliases):
                 score, reason = 65, "Teilweise Übereinstimmung des Spaltennamens"
             values = [r[col] for r in table.rows[:25] if text_value(r.get(col))]
-            if spec["type"] == "datetime" and values:
+            if spec["type"] == "datetime" and values and score:
                 count = sum(isinstance(v, (date, datetime)) or bool(re.search(r"\d{1,4}[-./]\d{1,2}[-./]\d{1,4}", text_value(v))) for v in values)
                 if count / len(values) > 0.7:
                     score += 15
@@ -163,31 +219,48 @@ def suggest_columns(table, fields):
     return result
 
 
-def suggest_header_row(name, raw, fields, sheet=None):
-    """Choose a likely header among the first ten rows; the UI still lets users correct it."""
-    aliases = {name_key(v) for field, spec in fields.items() for v in [field, spec.get("label", field), *spec.get("aliases", [])]}
-    if name.lower().endswith(".xlsx"):
-        wb = _workbook(raw)
-        try:
-            rows = list(wb[sheet or wb.sheetnames[0]].iter_rows(max_row=10, max_col=50, values_only=True))
-        finally:
-            wb.close()
-    else:
-        try:
-            decoded = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            decoded = raw.decode("cp1252")
-        try:
-            dialect = csv.Sniffer().sniff(decoded[:4096], delimiters=",;\t")
-        except csv.Error:
-            dialect = csv.excel
-        rows = list(csv.reader(io.StringIO(decoded), dialect))[:10]
-    ranked = [(sum(name_key(v) in aliases for v in row if text_value(v)), -i) for i, row in enumerate(rows, 1)]
-    return -max(ranked)[1] if ranked else 1
+def suggest_header_row(name, raw, fields, sheet=None, encoding="utf-8-sig"):
+    """Choose a likely header among the first 15 rows; the UI still lets users correct it."""
+    aliases = set().union(*[_aliases(f, s) for f, s in fields.items()]) if fields else set()
+    _, rows, _ = raw_rows(name, raw, sheet, encoding, max_rows=15)
+    ranked = []
+    for i, row in enumerate(rows, 1):
+        cells = [text_value(v) for v in row if text_value(v)]
+        hits = sum(name_key(v) in aliases for v in cells)
+        texty = sum(not re.fullmatch(r"[\d.,:/\- +T]+", v) for v in cells)
+        ranked.append((hits, min(texty, 30) if len(cells) >= 2 else 0, -i))
+    return -max(ranked)[2] if ranked else 1
 
 
-def _localize(dt, zone_name):
-    zone = ZoneInfo(zone_name)
+ZONE_ABBREVIATIONS = {"utc": "+00:00", "gmt": "+00:00", "z": "+00:00", "cet": "+01:00", "mez": "+01:00",
+                      "cest": "+02:00", "mesz": "+02:00", "est": "-05:00", "edt": "-04:00",
+                      "pst": "-08:00", "pdt": "-07:00"}
+
+
+def parse_zone(value):
+    """Return a tzinfo from IANA names, abbreviations or UTC offsets; None if empty."""
+    text = text_value(value)
+    if not text:
+        return None
+    if text.casefold() in ZONE_ABBREVIATIONS:
+        text = ZONE_ABBREVIATIONS[text.casefold()]
+    m = re.fullmatch(r"(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?", text, re.I)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        delta = timedelta(hours=int(m.group(2)), minutes=int(m.group(3) or 0))
+        if delta > timedelta(hours=14):
+            raise ValueError("UTC-Offset ausserhalb des gültigen Bereichs.")
+        return timezone(sign * delta)
+    try:
+        return ZoneInfo(text)
+    except Exception:
+        raise ValueError(f"Zeitzone «{text}» nicht erkannt.") from None
+
+
+def _localize(dt, zone):
+    zone = ZoneInfo(zone) if isinstance(zone, str) else zone
+    if not isinstance(zone, ZoneInfo):
+        return dt.replace(tzinfo=zone)
     candidates = {}
     for fold in [0, 1]:
         aware = dt.replace(tzinfo=zone, fold=fold)
@@ -198,10 +271,83 @@ def _localize(dt, zone_name):
     return next(iter(candidates.values()))
 
 
-def parse_datetime(value, zone_name="Europe/Zurich", date_order="DMY", extra_time=None, epoch=None):
+MONTHS = {"jan": 1, "januar": 1, "january": 1, "feb": 2, "februar": 2, "february": 2, "mär": 3, "maer": 3, "mar": 3,
+          "märz": 3, "maerz": 3, "march": 3, "apr": 4, "april": 4, "mai": 5, "may": 5, "jun": 6, "juni": 6, "june": 6,
+          "jul": 7, "juli": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9, "okt": 10,
+          "oct": 10, "oktober": 10, "october": 10, "nov": 11, "november": 11, "dez": 12, "dec": 12, "dezember": 12,
+          "december": 12}
+
+
+def _parse_text_datetime(text, date_order):
+    """Return (naive or aware datetime, precision). Never invents a time of day."""
+    cleaned = re.sub(r"\s+", " ", text.strip())
+    cleaned = re.sub(r"\s*(Uhr|h)$", "", cleaned, flags=re.I)
+    iso = cleaned.replace("Z", "+00:00") if re.match(r"\d{4}-\d{2}-\d{2}", cleaned) else None
+    if iso:
+        try:
+            dt = datetime.fromisoformat(iso)
+            return dt, ("datetime" if re.search(r"[T ]\d{1,2}:\d{2}", iso) else "date"), None
+        except ValueError:
+            pass
+    # Trailing zone token such as "CET", "UTC+1" or "+02:00".
+    zone = None
+    m = re.search(r"\s((?:UTC|GMT)\s*[+-]\s*\d{1,2}(?::?\d{2})?|[+-]\d{2}:?\d{2}|[A-Za-z]{1,5}|[A-Za-z]+/[A-Za-z_]+)$", cleaned)
+    if m and re.search(r"\d{1,2}:\d{2}", cleaned[:m.start()]):
+        try:
+            zone = parse_zone(m.group(1))
+            cleaned = cleaned[:m.start()].strip()
+        except ValueError:
+            zone = None
+    # Month names: "1. März 2026 14:00", "March 1, 2026"
+    m = re.fullmatch(r"(\d{1,2})\.?\s*([A-Za-zäÄ]+)\.?\s*(\d{4})(?:,?\s+(\d{1,2}:\d{2}(?::\d{2})?))?", cleaned)
+    m2 = re.fullmatch(r"([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})(?:,?\s+(\d{1,2}:\d{2}(?::\d{2})?))?", cleaned)
+    if m and m.group(2).casefold() in MONTHS or m2 and m2.group(1).casefold() in MONTHS:
+        if m and m.group(2).casefold() in MONTHS:
+            d, mon, y, t = int(m.group(1)), MONTHS[m.group(2).casefold()], int(m.group(3)), m.group(4)
+        else:
+            d, mon, y, t = int(m2.group(2)), MONTHS[m2.group(1).casefold()], int(m2.group(3)), m2.group(4)
+        dt = datetime(y, mon, d)
+        if t:
+            dt = datetime.combine(dt.date(), _parse_time_value(t))
+        return dt, ("datetime" if t else "date"), zone
+    formats = ["%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y", "%Y/%m/%d", "%Y.%m.%d"]
+    formats += ["%d/%m/%Y", "%d/%m/%y", "%d-%m-%Y"] if date_order == "DMY" else ["%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y"]
+    tails = [(" %H:%M:%S", "datetime"), (" %H:%M", "datetime"), (" %I:%M:%S %p", "datetime"), (" %I:%M %p", "datetime"),
+             ("T%H:%M:%S", "datetime"), ("T%H:%M", "datetime"), (", %H:%M", "datetime"), ("", "date")]
+    for fmt in formats:
+        for tail, precision in tails:
+            try:
+                return datetime.strptime(cleaned, fmt + tail), precision, zone
+            except ValueError:
+                continue
+    raise ValueError("Datum/Zeit nicht erkannt. Formatwahl und getrennte Zeitspalte prüfen.")
+
+
+def _parse_time_value(extra_time):
+    if isinstance(extra_time, datetime):
+        return extra_time.time()
+    if isinstance(extra_time, time):
+        return extra_time
+    if isinstance(extra_time, (int, float)) and 0 <= extra_time < 1:
+        total = round(extra_time * 86400)
+        if total >= 86400:
+            raise ValueError("Zeitwert ausserhalb eines Tages.")
+        return time(total // 3600, total % 3600 // 60, total % 60)
+    text = re.sub(r"\s*(Uhr|h)$", "", text_value(extra_time), flags=re.I)
+    m = re.fullmatch(r"(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*([AaPp][Mm]))?", text)
+    if not m:
+        raise ValueError("Uhrzeit nicht erkannt.")
+    hour, minute, second = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+    if m.group(4):
+        hour = hour % 12 + (12 if m.group(4).lower() == "pm" else 0)
+    return time(hour, minute, second)
+
+
+def parse_datetime(value, zone_name="Europe/Zurich", date_order="DMY", extra_time=None, epoch=None, zone_value=None):
+    """Return (UTC ISO string, precision). Precision 'date' means no time of day was documented."""
     if not text_value(value):
         return None, None
-    precision = "datetime"
+    precision, inline_zone = "datetime", None
     if isinstance(value, datetime):
         dt = value
     elif isinstance(value, date):
@@ -216,41 +362,16 @@ def parse_datetime(value, zone_name="Europe/Zurich", date_order="DMY", extra_tim
         text = text_value(value)
         if text.startswith("="):
             raise ValueError("Formel nicht ausgewertet; verifizierten Werteexport bereitstellen.")
-        try:
-            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-            if not re.search(r"[T ]\d{1,2}:\d{2}", text):
-                precision = "date"
-        except ValueError:
-            dt = None
-            formats = ["%d.%m.%Y", "%d.%m.%y"]
-            formats += ["%d/%m/%Y", "%d/%m/%y", "%d-%m-%Y"] if date_order == "DMY" else ["%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y"]
-            for fmt in formats:
-                for tail in [" %H:%M:%S", " %H:%M", ""]:
-                    try:
-                        dt = datetime.strptime(text, fmt + tail)
-                        precision = "datetime" if tail else "date"
-                        break
-                    except ValueError:
-                        continue
-                if dt is not None:
-                    break
-            if dt is None:
-                raise ValueError("Datum/Zeit nicht erkannt. Formatwahl und getrennte Zeitspalte prüfen.")
+        dt, precision, inline_zone = _parse_text_datetime(text, date_order)
     if text_value(extra_time):
-        if isinstance(extra_time, datetime):
-            t = extra_time.timetz()
-        elif isinstance(extra_time, time):
-            t = extra_time
-        elif isinstance(extra_time, (int, float)) and 0 <= extra_time < 1:
-            total = round(extra_time * 86400)
-            if total >= 86400:
-                raise ValueError("Zeitwert ausserhalb eines Tages.")
-            t = time(total // 3600, total % 3600 // 60, total % 60)
-        else:
-            t = time.fromisoformat(text_value(extra_time))
-        dt, precision = datetime.combine(dt.date(), t), "datetime"
-    aware = _localize(dt, zone_name) if dt.tzinfo is None else dt
-    return aware.astimezone(timezone.utc).isoformat(), precision
+        t = _parse_time_value(extra_time)
+        if precision == "datetime" and dt.time() != time() and dt.time() != t:
+            raise ValueError("Datum enthält bereits eine abweichende Uhrzeit.")
+        dt, precision = datetime.combine(dt.date(), t, tzinfo=dt.tzinfo), "datetime"
+    if dt.tzinfo is None:
+        zone = inline_zone or parse_zone(zone_value) or ZoneInfo(zone_name)
+        dt = _localize(dt, zone)
+    return dt.astimezone(timezone.utc).isoformat(), precision
 
 
 def normalize_table(table, fields, mapping, options):
@@ -259,6 +380,9 @@ def normalize_table(table, fields, mapping, options):
     ZoneInfo(zone)
     if options.get("date_order", "DMY") not in {"DMY", "MDY"}:
         raise ValueError("Datumsreihenfolge muss DMY oder MDY sein.")
+    zone_column = options.get("timezone_column") or ""
+    if zone_column and zone_column not in table.columns:
+        raise ValueError("Unbekannte Zeitzonenspalte.")
     for field, selection in mapping.items():
         if field not in fields:
             raise ValueError(f"Unbekanntes Zielfeld: {field}")
@@ -269,8 +393,11 @@ def normalize_table(table, fields, mapping, options):
     for source in table.rows:
         row = {"_precision": {}, "_errors": {}, "_source": {
             "document_id": table.document_id, "name": table.name,
-            "locator": f"{table.sheet}!Zeile {source['_row']}", "sha256": table.sha256,
+            "locator": table.locator(source), "sha256": table.sha256,
         }}
+        for extra in ["_quote", "_verification"]:
+            if source.get(extra):
+                row["_source"][extra[1:]] = source[extra]
         for field, selection in mapping.items():
             col = selection.get("column")
             if not col and "constant" not in selection:
@@ -284,7 +411,8 @@ def normalize_table(table, fields, mapping, options):
                     row[field] = None
                 elif spec["type"] == "datetime":
                     row[field], row["_precision"][field] = parse_datetime(
-                        value, zone, options.get("date_order", "DMY"), source.get(selection.get("time_column")), table.epoch)
+                        value, zone, options.get("date_order", "DMY"), source.get(selection.get("time_column")),
+                        table.epoch, source.get(zone_column) if zone_column else None)
                 elif spec["type"] == "number":
                     value = text_value(value).replace("'", "").replace("’", "").replace(" ", "")
                     if options.get("decimal_separator", ".") == ",":
@@ -302,17 +430,22 @@ def normalize_table(table, fields, mapping, options):
                     if spec["type"] == "boolean":
                         allowed = {"true": True, "false": False}
                         if text_value(translated).casefold() not in allowed:
-                            raise ValueError("Wert nicht als true/false bestätigt.")
+                            raise ValueError(f"Wert «{raw}» nicht als true/false bestätigt.")
                         row[field] = allowed[text_value(translated).casefold()]
                     else:
                         if translated not in spec["values"]:
-                            raise ValueError("Statuswert nicht einer erlaubten Kategorie zugeordnet.")
+                            raise ValueError(f"Statuswert «{raw}» nicht einer erlaubten Kategorie zugeordnet.")
                         row[field] = translated
                 else:
                     row[field] = text_value(value)
             except (ValueError, TypeError, InvalidOperation, OverflowError) as exc:
                 row[field] = None
                 row["_errors"][field] = str(exc)
+        for field, note in (source.get("_uncertain") or {}).items():
+            # Unreadable or ambiguous recognitions are never treated as established facts.
+            if field in mapping:
+                row[field] = None
+                row["_errors"][field] = note
         normalized.append(row)
     receipt = {"file": table.name, "sha256": table.sha256, "sheet": table.sheet,
                "header_row": table.header_row, "mapping": mapping, "options": options,

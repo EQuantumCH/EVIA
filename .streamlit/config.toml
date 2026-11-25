@@ -3,4 +3,4 @@ gatherUsageStats = false
 
 [server]
 headless = true
-maxUploadSize = 5
+maxUploadSize = 25

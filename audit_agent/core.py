@@ -16,11 +16,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-MAX_BYTES = 5 * 1024 * 1024
-MAX_FILES = 20
-MAX_SEGMENTS = 2000
-MAX_TEXT = 80000
-MAX_ROWS = 1000
+MAX_BYTES = 20 * 1024 * 1024
+MAX_FILES = 30
+MAX_SEGMENTS = 20000
+MAX_TEXT = 2_000_000
+MAX_ROWS = 100_000
+MAX_COLUMNS = 100
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
+TEXT_SUFFIXES = {".txt", ".md", ".docx"}
 OK = "VORPRUEFUNG_OHNE_AUFFAELLIGKEIT"
 OPEN = "OFFEN"
 EXCEPTION = "AUSNAHME"
@@ -123,7 +126,7 @@ class Document:
 
 def ingest(name: str, raw: bytes) -> Document:
     if len(raw) > MAX_BYTES:
-        raise ValueError(f"{name}: maximal 5 MiB je Datei.")
+        raise ValueError(f"{name}: maximal {MAX_BYTES // (1024 * 1024)} MiB je Datei.")
     safe_name = name.replace("\\", "/").split("/")[-1]
     digest = hashlib.sha256(raw).hexdigest()
     doc = Document("E-" + digest[:12], safe_name, digest, "CONTEXT", {}, [], [])
@@ -140,23 +143,19 @@ def ingest(name: str, raw: bytes) -> Document:
             doc.issues.append("Kein normalisiertes IAM-Schema. Nur Kontext, keine Fristprüfung.")
         for i, row in doc.rows:
             doc.segments[f"Datensatz {i}"] = json.dumps(row, ensure_ascii=False)
-    elif suffix in {".txt", ".md"}:
-        for i, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
+    elif suffix in TEXT_SUFFIXES:
+        for i, line in enumerate(text_lines(safe_name, raw), 1):
             if line.strip():
                 doc.segments[f"Zeile {i}"] = line
     elif suffix == ".pdf":
-        from pypdf import PdfReader
-        reader = PdfReader(io.BytesIO(raw))
-        if len(reader.pages) > 50:
-            raise ValueError("PDF: maximal 50 Seiten.")
-        if reader.is_encrypted:
-            raise ValueError("Verschlüsseltes PDF wird nicht unterstützt.")
-        for i, page in enumerate(reader.pages, 1):
-            txt = page.extract_text() or ""
+        for i, txt in enumerate(pdf_pages(raw), 1):
             if txt.strip():
                 doc.segments[f"Seite {i}"] = txt
             else:
-                doc.issues.append(f"Seite {i}: kein extrahierbarer Text, OCR erforderlich.")
+                doc.issues.append(f"Seite {i}: kein Textlayer (Scan). Inhalt nur über KI-Bilderkennung mit visueller Prüfung.")
+    elif suffix in IMAGE_SUFFIXES:
+        doc.kind = "BILD"
+        doc.issues.append("Bild ohne Textlayer. Inhalt nur über KI-Bilderkennung mit visueller Prüfung.")
     elif suffix == ".xlsx":
         # Zip expansion is checked before openpyxl reads the workbook.
         import zipfile
@@ -170,21 +169,55 @@ def ingest(name: str, raw: bytes) -> Document:
                 if sheet.max_row and sheet.max_row > MAX_ROWS:
                     raise ValueError("XLSX: zu viele Zeilen.")
                 for i, row in enumerate(sheet.iter_rows(values_only=True), 1):
-                    if i > MAX_ROWS or len(row) > 50:
-                        raise ValueError("XLSX: maximal 1000 Zeilen und 50 Spalten je Blatt.")
+                    if i > MAX_ROWS or len(row) > MAX_COLUMNS:
+                        raise ValueError(f"XLSX: maximal {MAX_ROWS} Zeilen und {MAX_COLUMNS} Spalten je Blatt.")
                     cells = ["" if v is None else str(v) for v in row]
                     if any(cells):
                         doc.segments[f"{sheet.title}!Zeile {i}"] = " | ".join(cells)
         finally:
             wb.close()
-        doc.issues.append("Excel dient als Kontext. Für die Fristprüfung zuerst als IAM-CSV normalisieren.")
+        doc.issues.append("Excel dient als Kontext. Für Regelprüfungen als Kundennachweis hochladen und zuordnen.")
     else:
         raise ValueError(f"Dateityp {suffix} nicht unterstützt.")
     if len(doc.segments) > MAX_SEGMENTS or sum(len(x) for x in doc.segments.values()) > MAX_TEXT:
         raise ValueError(f"{safe_name}: Inhalt zu gross. Datei aufteilen; es wird nichts still abgeschnitten.")
-    if not doc.segments:
+    if not doc.segments and doc.kind != "BILD":
         doc.issues.append("Kein lesbarer Inhalt. Manuelle Nachforderung erforderlich.")
     return doc
+
+
+def text_lines(name: str, raw: bytes) -> list[str]:
+    """Plain text, Markdown or Word (.docx) as lines; no macros or external links are executed."""
+    if name.lower().endswith(".docx"):
+        import re
+        import zipfile
+        from xml.etree import ElementTree
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            if sum(x.file_size for x in archive.infolist()) > 8 * MAX_BYTES:
+                raise ValueError("DOCX entpackt zu gross.")
+            xml = archive.read("word/document.xml")
+        ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        root = ElementTree.fromstring(xml)
+        lines = []
+        for block in root.iter():
+            if block.tag in {ns + "p"}:
+                text = "".join(node.text or "" for node in block.iter(ns + "t"))
+                lines.append(re.sub(r"\s+", " ", text))
+        return lines
+    try:
+        return raw.decode("utf-8-sig").splitlines()
+    except UnicodeDecodeError:
+        return raw.decode("cp1252").splitlines()
+
+
+def pdf_pages(raw: bytes) -> list[str]:
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(raw))
+    if reader.is_encrypted:
+        raise ValueError("Verschlüsseltes PDF wird nicht unterstützt.")
+    if len(reader.pages) > 200:
+        raise ValueError("PDF: maximal 200 Seiten.")
+    return [page.extract_text() or "" for page in reader.pages]
 
 
 class AuditCase:
@@ -192,9 +225,8 @@ class AuditCase:
 
     def __init__(self, control: Control, samples: list[dict], documents: list[Document], input_errors=None):
         if len(documents) > MAX_FILES:
-            raise ValueError("Maximal 20 Evidenzdateien.")
-        if sum(len(t) for d in documents for t in d.segments.values()) > 200000:
-            raise ValueError("Gesamter Evidenztext zu gross. Maximal 200000 Zeichen je Lauf.")
+            raise ValueError(f"Maximal {MAX_FILES} Evidenzdateien.")
+        # No global character cap: tables are processed in full by code; the agent pages explicitly.
         self.control, self.samples = control, samples
         self.documents = {d.document_id: d for d in documents}
         self.input_errors = input_errors or []

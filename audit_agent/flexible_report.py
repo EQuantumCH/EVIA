@@ -8,18 +8,19 @@ from .core import csv_bytes
 
 
 def snapshot(case):
-    return {"prototype": "ITGC Evidence Agent 2.0", "run_id": case.run_id,
+    return {"prototype": "ITGC Evidence Agent 3.0", "run_id": case.run_id,
             "created_at": case.created_at, "dataset_digest": case.dataset_digest(),
             "mode": case.mode, "model": case.model, "agent_completed": case.agent_completed,
             "agent_error": case.agent_error, "control": asdict(case.control),
             "samples": case.samples, "confirmed_imports": case.imports,
-            "normalized_records": case.records, "input_errors": case.input_errors,
+            "normalized_records": case.records, "authorization_list": case.roster, "input_errors": case.input_errors,
             "inventory": [d.public() for d in case.documents.values()],
             "findings": case.findings or [], "mapping_proposals": case.mappings,
             "llm_briefing_unverified": case.narrative, "follow_up_draft_unsent": case.request,
             "human_review": case.review, "analysis_seconds": case.analysis_seconds,
             "limitations": [
-                "Nur konfigurierte und implementierte Datenregeln; keine universelle Prüfung beliebiger Kontrollen.",
+                "Prüfkriterien wurden von einem Sprachmodell aus der Kontrollbeschreibung vorgeschlagen und vom Audit-Team bestätigt; nur unterstützte Regeln werden im Code ausgeführt, alles andere bleibt als manueller Prüfpunkt offen.",
+                "Aus PDF/Screenshots erkannte Werte: unsichere Werte werden nicht als Fakten verwendet; nur visuell erkannte Werte wurden vom Prüfer in der Vorschau bestätigt, nicht technisch verifiziert.",
                 "Vorstrukturierung und Stichprobenprüfung ersetzen kein Prüfungsurteil und keinen Nachweis der Population.",
                 "Importbestätigung ist eine nicht authentifizierte Demonstrationshandlung, keine unveränderbare Auditfreigabe.",
                 "Unbekannte IDs, Konvertierungsfehler, widersprüchliche Werte und fehlende Uhrzeiten bleiben sichtbar.",
@@ -40,11 +41,15 @@ def export_zip(case):
     rule_rows = [{"sample_id": f["sample_id"], **r} for f in case.findings or [] for r in f["rule_results"]]
     findings = [[f["sample_id"], f["user_id"], f["system"], f["reference_id"], f["status"], f["reason"],
                  "; ".join(s["name"]+" / "+s["locator"] for s in f["sources"])] for f in case.findings or []]
-    document = """<!doctype html><html lang="de"><meta charset="utf-8"><title>ITGC Arbeitspapier 2.0</title>
+    document = """<!doctype html><html lang="de"><meta charset="utf-8"><title>ITGC Arbeitspapier 3.0</title>
 <style>body{font:14px/1.5 system-ui,sans-serif;max-width:1200px;margin:35px auto;padding:15px;color:#173047}
 table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid #ccd4dc;padding:7px;text-align:left;overflow-wrap:anywhere}th{background:#edf3f7}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f8;padding:12px}</style>
 <h1>ITGC Evidence Agent – Vorprüfung und Review</h1><p>Lehrprototyp mit synthetischen Daten. Kein Prüfungsurteil.</p>"""
-    document += "<h2>Kontrolle</h2><pre>"+esc(json.dumps(asdict(case.control), ensure_ascii=False, indent=2))+"</pre>"
+    c = case.control
+    document += "<h2>Kontrolle</h2><p><b>Beschreibung des Audit-Teams:</b> "+esc(c.description)+"</p><p><b>Abgeleiteter Prüfprozess:</b> "+esc(c.process)+" · <b>Titel:</b> "+esc(c.title)+"</p>"
+    document += "<h3>Bestätigte Prüfkriterien</h3>"+table(["ID", "Beschreibung", "Ausführung"], [[r["id"], r["label"], "automatisch (Code)"] for r in c.rules] + [[m["id"], m["text"], "manuell: "+m["reason"]] for m in c.manual_checks])
+    document += "<h3>Annahmen</h3><pre>"+esc("\n".join(c.assumptions) or "–")+"</pre>"
+    document += "<details><summary>Technische Kontrolldefinition</summary><pre>"+esc(json.dumps(asdict(c), ensure_ascii=False, indent=2))+"</pre></details>"
     document += "<p>Lauf: "+esc(case.run_id)+" · Modus/Modell: "+esc(case.mode)+" / "+esc(case.model)+" · KI vollständig: "+esc(case.agent_completed)+"</p>"
     document += "<p>KI-Hinweis: "+esc(case.agent_error)+" · Datenfingerabdruck: "+esc(case.dataset_digest())+"</p>"
     document += "<h2>Stichproben</h2>"+table(["Sample", "User-ID", "System", "Vorgang", "Status", "Begründung", "Quellen"], findings)

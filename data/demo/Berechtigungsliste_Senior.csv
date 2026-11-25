@@ -1,0 +1,8 @@
+Mitarbeiter-ID;Name;Funktion;gültig ab;gültig bis;Abteilung
+SEN01;A. Muster;Senior Developer;01.01.2024;;IT Applikationen
+SEN02;B. Beispiel;Senior Engineer;15.03.2025;;IT Applikationen
+SEN03;C. Test;Senior Developer;01.01.2026;31.12.2026;IT Betrieb
+SEN04;D. Probe;Developer;01.01.2025;30.09.2026;IT Applikationen
+SEN04;D. Probe;Senior Developer;01.10.2026;;IT Applikationen
+SEN05;E. Fiktiv;Senior Developer;01.01.2023;30.06.2026;IT Applikationen
+SEN05;E. Fiktiv;Teamleiter Support;01.07.2026;;IT Support

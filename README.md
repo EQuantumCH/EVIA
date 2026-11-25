@@ -1,0 +1,41 @@
+# ITGC Evidence Agent 3.0
+
+Lehrprototyp (DIP, Gruppe 2) mit synthetischen Daten. Das Audit-Team beschreibt eine Kontrolle in
+natürlicher Sprache, lädt die interne Stichprobe und beliebige Kundennachweise hoch. Die KI (Gemini)
+schlägt Prüfkriterien, Spaltenzuordnungen und erkannte Werte vor; der Python-Code prüft die bestätigten
+Kriterien je Stichprobenposition; das Audit-Team bestätigt jeden Schritt und entscheidet.
+
+## Ablauf in der App
+1. **Kontrolle beschreiben** (Textfeld) → «Prüfkriterien vorschlagen». Die KI leitet Prüfprozess,
+   Prüfschema und ausführbare Regeln ab. Nicht eindeutige oder technisch nicht unterstützte
+   Anforderungen erscheinen als **offene manuelle Prüfpunkte**. Korrektur in der Tabelle oder in Worten,
+   dann bestätigen.
+2. **Hochladen**: Stichprobe (CSV/Excel, festes Format `sample_id, user_id, system, event_at, reference_id`),
+   Kundennachweise (Excel, CSV, PDF mit Text oder Scan, PNG/JPG-Screenshots, TXT/MD/DOCX), optional Kontext.
+3. **«Nachweise mit KI analysieren»**: Tabellen werden vollständig per Code eingelesen (Titelzeilen,
+   eigene Spaltennamen, Zusatzspalten, getrennte Datum-/Uhrzeitspalten, Zeitzonenspalte); die KI sieht nur
+   Spaltenköpfe und Beispielwerte. PDF/Bilder: Original oben, abgeleitete Daten mit Fundstelle darunter.
+   Unsichere Werte werden nicht als Fakten übernommen, ausser der Prüfer bestätigt sie.
+4. **Verknüpfung bestätigen**: exakte Schlüssel (System + Vorgangs-/Benutzer-ID), Vorschau je Sample
+   (Treffer, Duplikate, andere Systeme, unvollständige Schlüssel) → «Prüfung starten».
+5. **Ergebnis**, Einzelkriterien, Fundstellen, Nachforderungsentwurf, Review und ZIP-Export.
+
+Unterstützte Regeltypen: Wert vorhanden, Vergleiche, Listen, Zeitreihenfolge, Frist in Stunden und
+**Berechtigung zum Zeitpunkt** (`authorized_at`, gegen eine Rollenliste mit Gültigkeiten).
+
+## Lokal starten
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+API-Schlüssel in der Seitenleiste erfassen oder `GOOGLE_API_KEY` in `.env` bzw. Streamlit-Secrets.
+Modell optional über `GEMINI_MODEL` (Standard `gemini-flash-latest`).
+
+## Demo und Tests
+- Demo-Paket: `data/demo/` (neu erzeugen mit `python scripts/generate_demo.py`). Kontrollbeschreibung in
+  `Kontrollbeschreibung.txt`; Export mit 2'000 Zeilen × 16 Spalten; erwartetes Ergebnis:
+  17 erfüllt, 3 Ausnahmen (S016–S018), 5 offen (S019 unsichere Angabe im Scan, S021 Widerspruch,
+  S022 Uhrzeit fehlt, S023 nur anderes System, S025 Genehmiger fehlt).
+- Tests ohne API-Aufruf: `python -m pytest -q tests`
+
+Weitere Hinweise: [docs/UPDATE_ANLEITUNG.md](docs/UPDATE_ANLEITUNG.md)

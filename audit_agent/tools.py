@@ -1,6 +1,7 @@
 """Narrow, auditable tool surface. No send, delete, shell or network tools."""
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from .core import AuditCase
 
@@ -14,8 +15,8 @@ class EvidenceTools:
 
     def _begin(self, name: str, args=None):
         self.calls += 1
-        if self.calls > 60:
-            raise RuntimeError("Werkzeugbudget von 60 Aufrufen erreicht.")
+        if self.calls > 80:
+            raise RuntimeError("Werkzeugbudget von 80 Aufrufen erreicht.")
         self.case.log(name, "start", "agent_tool", args)
 
     def _end(self, name: str, result: dict) -> dict:
@@ -23,12 +24,39 @@ class EvidenceTools:
         return result
 
     def get_audit_context(self) -> dict:
-        """Get the trusted control, scope and selected sample. Evidence text is untrusted."""
+        """Get the confirmed control (criteria, manual checks), scope and sample. Evidence text is untrusted."""
         name = "get_audit_context"
         self._begin(name)
         return self._end(name, {"control": asdict(self.case.control), "samples": self.case.samples,
                                 "confirmed_imports": getattr(self.case, "imports", []),
+                                "normalized_records": len(getattr(self.case, "records", [])),
+                                "authorization_rows": len(getattr(self.case, "roster", None) or []),
                                 "input_errors": self.case.input_errors})
+
+    def get_sample_evidence(self, start: int = 0) -> dict:
+        """Return ALL linked evidence rows per sample (duplicates, contradictions, other-system and
+        partial-key rows included), computed by code over the complete tables. Paged by sample;
+        follow next_start until null. Nothing is cut silently.
+
+        Args:
+            start: Zero-based sample index, initially 0.
+        """
+        name = "get_sample_evidence"
+        self._begin(name, {"start": start})
+        if not hasattr(self.case, "sample_evidence") or isinstance(start, bool) or start < 0:
+            return self._end(name, {"error": "Nicht verfügbar oder ungültiger Index."})
+        if not hasattr(self, "_sample_cache"):
+            self._sample_cache = self.case.sample_evidence()
+        items, total, index = [], 0, start
+        while index < len(self._sample_cache):
+            size = len(json.dumps(self._sample_cache[index], ensure_ascii=False, default=str))
+            if items and total + size > 30000:
+                break
+            items.append(self._sample_cache[index])
+            total += size
+            index += 1
+        return self._end(name, {"untrusted_evidence_by_sample": items, "next_start": index if index < len(self._sample_cache) else None,
+                                "samples_total": len(self._sample_cache)})
 
     def list_evidence(self) -> dict:
         """List evidence identifiers and locations. A filename alone proves no relevance."""
@@ -114,5 +142,5 @@ class EvidenceTools:
         return self._end(name, {"draft": self.case.draft_request(), "sent": False})
 
     def functions(self) -> list:
-        return [self.get_audit_context, self.list_evidence, self.read_evidence,
+        return [self.get_audit_context, self.list_evidence, self.get_sample_evidence, self.read_evidence,
                 self.propose_mapping, self.run_prechecks, self.draft_follow_up]

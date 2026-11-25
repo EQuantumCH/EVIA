@@ -33,7 +33,7 @@ def build_agent(case: AuditCase, model: str, api_key: str, llm=None):
     return agent, tools, client
 
 
-async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: float = 150):
+async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: float = 240):
     from google.adk.runners import Runner
     from google.adk.sessions import InMemorySessionService
     from google.adk.agents.run_config import RunConfig
@@ -53,8 +53,8 @@ async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: 
     async def consume():
         async for event in runner.run_async(
             user_id="demo_user", session_id=session.id,
-            new_message=types.Content(role="user", parts=[types.Part(text="Bearbeite das aktive Prüfobjective. Nutze die Werkzeuge, prüfe alle Dateien und liefere ein kurzes Review-Briefing.")]),
-            run_config=RunConfig(max_llm_calls=24),
+            new_message=types.Content(role="user", parts=[types.Part(text="Bearbeite die bestätigte Kontrolle. Nutze die Werkzeuge, prüfe die Nachweise je Stichprobe und alle Dateien und liefere ein kurzes Review-Briefing.")]),
+            run_config=RunConfig(max_llm_calls=30),
         ):
             # Do not expose model reasoning/thought parts or API secrets in exports.
             if getattr(event, "usage_metadata", None):
@@ -68,7 +68,7 @@ async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: 
 
     try:
         await asyncio.wait_for(consume(), timeout=timeout)
-        missing = set(case.documents) - {m["document_id"] for m in case.mappings}
+        missing = {d for d, doc in case.documents.items() if doc.segments} - {m["document_id"] for m in case.mappings}
         if not case.narrative or missing or not toolset.check_called:
             case.agent_error = (f"Agentenlauf unvollständig: {len(missing)} Dateien ohne Zuordnung; "
                                 f"Prüfwerkzeug aufgerufen: {toolset.check_called}; Abschluss vorhanden: {bool(case.narrative)}.")
