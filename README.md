@@ -10,7 +10,9 @@ Kriterien je Stichprobenposition; das Audit-Team bestätigt jeden Schritt und en
    Prüfschema und ausführbare Regeln ab. Nicht eindeutige oder technisch nicht unterstützte
    Anforderungen erscheinen als **offene manuelle Prüfpunkte**. Korrektur in der Tabelle oder in Worten,
    dann bestätigen.
-2. **Hochladen**: Stichprobe (CSV/Excel, festes Format `sample_id, user_id, system, event_at, reference_id`),
+   Optional eine Richtlinie bzw. einen Standard (PDF/Text) hochladen, z.B. mit Fristen je Priorität.
+2. **Hochladen**: Stichprobe (CSV/Excel mit beliebigen Spaltennamen; Vorgangs-ID, Benutzer, System und
+   Zeitpunkt werden erkannt und können in «Stichprobe: Spaltenzuordnung» korrigiert werden),
    Kundennachweise (Excel, CSV, PDF mit Text oder Scan, PNG/JPG-Screenshots, TXT/MD/DOCX); Population, Berechtigungsliste und Richtlinien unter «Weitere Unterlagen».
 3. **«Nachweise mit KI analysieren»**: Tabellen werden vollständig per Code eingelesen (Titelzeilen,
    eigene Spaltennamen, Zusatzspalten, getrennte Datum-/Uhrzeitspalten, Zeitzonenspalte); die KI sieht nur

@@ -304,3 +304,38 @@ def test_person_keys_use_identifier_and_attached_name_exactly():
     assert roster_keys({"person_id": "Beat Beispiel"}) & keys          # list kept by name
     assert roster_keys({"person_id": "b.b@x.ch", "person_name": "Beat Beispiel"}) & keys  # e-mail + name
     assert not roster_keys({"person_id": "Beat Beispieler"}) & keys    # no partial matching
+
+
+def test_sample_with_any_column_names_is_mapped():
+    c = control()
+    from audit_agent.flexible import sample_table, propose_sample_mapping, load_samples, ANY_SYSTEM
+    raw = ("Request ID;Submitter Code;Schedule Time;Status\n"
+           "48327234;SYSADMIN;04.02.2026 13:00;Error\n48634259;BATCH_SCHED;15.05.2026 21:00;Error\n").encode()
+    table = sample_table(raw, "Sample.csv")
+    mapping = propose_sample_mapping(table)
+    assert table.columns[mapping["reference_id"]] == "Request ID"
+    assert table.columns[mapping["event_at"]] == "Schedule Time"
+    assert not mapping["sample_id"] and not mapping["system"]
+    samples = load_samples(table, c, mapping)
+    assert [s["sample_id"] for s in samples] == ["S01", "S02"]
+    assert samples[0]["system"] == ANY_SYSTEM and samples[0]["_extra"] == {"Status": "Error"}
+    assert samples[0]["event_at"].startswith("2026-02-04T12:00")
+
+
+def test_deadline_by_priority_in_hours_and_working_days():
+    c = control()
+    from datetime import datetime, timezone
+    from audit_agent.flexible import evaluate_deadline
+    rule = {"id": "R9", "label": "Frist", "op": "within_deadline", "left": "evidence.a", "right": "evidence.b", "by": "evidence.p",
+            "deadlines": {"P2": {"hours": 24}, "P3": {"workdays": 3}}}
+    ev = lambda **kw: {"_precision": {}, "_errors": {}, **kw}
+    # Friday 08:13 + 3 working days = Wednesday 08:13; solved Monday → in time.
+    ok = evaluate_deadline(rule, c, {}, ev(a="2026-01-30T07:13:00+00:00", b="2026-02-02T03:01:00+00:00", p="3 - Medium"))
+    assert ok["status"] == "VORPRUEFUNG_OHNE_AUFFAELLIGKEIT"
+    late = evaluate_deadline(rule, c, {}, ev(a="2026-01-01T10:00:00+00:00", b="2026-01-02T11:00:00+00:00", p="P2"))
+    assert late["status"] == "AUSNAHME"
+    never = evaluate_deadline(rule, c, {}, ev(a="2026-03-07T07:03:00+00:00", b=None, p="P3"),
+                              now=datetime(2026, 11, 1, tzinfo=timezone.utc))
+    assert never["status"] == "AUSNAHME" and "nicht erledigt" in never["short"]
+    unknown = evaluate_deadline(rule, c, {}, ev(a="2026-03-07T07:03:00+00:00", b=None, p="P9"))
+    assert unknown["status"] == "OFFEN"
