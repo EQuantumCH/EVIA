@@ -518,19 +518,84 @@ def document_section(name, raw):
     receipts.append(receipt)
 
 
+def auto_table(name, raw):
+    """Same defaults as the detail view, without widgets: processed in the background."""
+    global ready
+    analysis = ss["analysis"].get(akey(name, raw), {})
+    sheet = cached_sheets(raw)[0] if suffix(name) in {"xlsx", "xlsm"} else None
+    all_fields = {**control.fields, **schema_for("roster", control)}
+    header = int(analysis.get("header") or cached_header(name, raw, json.dumps(all_fields), sheet, "utf-8-sig"))
+    table = cached_table(name, raw, sheet, header, "utf-8-sig")
+    proposal = (analysis.get("proposal") if analysis.get("header") == header else None) or heuristic_table_mapping(table, control)
+    documents.append(table.document())
+    role = proposal["role"]
+    if role == "context":
+        return
+    schema = schema_for(role, control)
+    mapping = mapping_from_proposal(proposal, schema, table)
+    systems = sorted({s["system"] for s in samples})
+    if "system" in schema and "system" not in mapping and len(systems) == 1:
+        mapping["system"] = {"constant": systems[0]}
+    zone = proposal.get("timezone") if proposal.get("timezone") in ZONES else control.timezone
+    options = {"timezone": zone, "timezone_column": proposal.get("timezone_column", ""), "date_order": proposal.get("date_order") or "DMY",
+               "decimal_separator": ".", "value_maps": {}}
+    for field, spec_f in schema.items():
+        col = mapping.get(field, {}).get("column")
+        if col and spec_f["type"] in {"enum", "boolean"}:
+            allowed = ["true", "false"] if spec_f["type"] == "boolean" else spec_f["values"]
+            hints = {"ja": "true", "yes": "true", "1": "true", "x": "true", "nein": "false", "no": "false", "0": "false"}
+            options["value_maps"][field] = {v: (v if v in allowed else hints.get(v.casefold(), "")) for v in
+                                            {text_value(r.get(col)) for r in table.rows if text_value(r.get(col))}}
+    records, receipt = import_table(table, role, mapping, options, control)
+    if role in {"evidence", "population"} and any(k not in mapping for k in control.match_fields):
+        problems.append(f"{name}: Verknüpfungsschlüssel nicht erkannt ({', '.join(k for k in control.match_fields if k not in mapping)}).")
+        ready = False
+    if role == "roster" and not {"person_id", "role", "valid_from"} <= set(mapping):
+        problems.append(f"{name}: Person, Rolle oder Gültig-ab der Berechtigungsliste nicht erkannt.")
+        ready = False
+    imports.append((role, records))
+    receipts.append(receipt)
+
+
+def auto_document(name, raw):
+    global ready
+    analysis = ss["analysis"].get(akey(name, raw))
+    documents.append(ingest(name, raw))
+    if not analysis:
+        ready = False
+        return
+    if analysis.get("error"):
+        problems.append(f"{name}: Erkennung fehlgeschlagen ({analysis['error']}).")
+        ready = False
+        return
+    ex = analysis["extraction"]
+    if ex["role"] == "context" or not ex["records"]:
+        if not ex["records"] and ex["role"] != "context":
+            problems.append(f"{name}: keine Datensätze erkannt, wird nur als Kontext verwendet.")
+        return
+    records, receipt, _ = import_extraction(name, raw, ex, ex["role"], control, {"timezone": control.timezone, "date_order": "DMY"})
+    imports.append((ex["role"], records))
+    receipts.append(receipt)
+
+
+problems = []
 example_box = st.container()
-st.markdown("**Details je Datei** (optional: Rolle, Spaltenzuordnung oder erkannte Werte anpassen)")
+details = st.toggle(f"Alle {len(customer_files)} Dateien einzeln anzeigen und anpassen (optional)", key="details_view",
+                    help="Standardmässig werden alle Nachweise im Hintergrund mit den Vorschlägen des Agenten verarbeitet. "
+                         "Anpassungen hier gelten, solange diese Ansicht eingeschaltet ist.")
 for name, raw in customer_files:
-    status = "🤖" if akey(name, raw) in ss["analysis"] else "·"
-    with st.expander(f"{status} {name}", expanded=False):
-        try:
-            if suffix(name) in TABLE_SUFFIXES:
-                table_section(name, raw)
-            else:
-                document_section(name, raw)
-        except Exception as exc:
-            ready = False
-            st.error(f"Datei prüfen: {type(exc).__name__}: {exc}")
+    try:
+        if details:
+            status = "🤖" if akey(name, raw) in ss["analysis"] else "·"
+            with st.expander(f"{status} {name}", expanded=False):
+                table_section(name, raw) if suffix(name) in TABLE_SUFFIXES else document_section(name, raw)
+        else:
+            auto_table(name, raw) if suffix(name) in TABLE_SUFFIXES else auto_document(name, raw)
+    except Exception as exc:
+        ready = False
+        problems.append(f"{name}: {type(exc).__name__}: {exc}")
+for problem in problems:
+    st.warning(problem)
 
 input_errors = []
 for name, raw in context_files:
@@ -543,8 +608,14 @@ for err in input_errors:
 
 if not ready:
     with example_box:
-        st.info("Erst alle Nachweise analysieren (Button oben) bzw. die rot markierten Dateien unten korrigieren. "
-                "Danach erscheint hier ein Beispiel zur einmaligen Bestätigung.")
+        with st.container(border=True):
+            n_tab, n_doc = len(tables), len(documents_to_read)
+            st.markdown(f"**{len(customer_files)} Nachweise hochgeladen** · {n_tab} Tabellen, {n_doc} PDF/Bild/Textdokumente")
+            if pending:
+                st.info("Noch nicht analysiert. «Nachweise mit KI analysieren» klicken: alle Dateien werden im Hintergrund "
+                        "verarbeitet, danach erscheint hier ein Beispiel zur einmaligen Bestätigung.")
+            else:
+                st.warning("Einzelne Dateien konnten nicht verarbeitet werden (Hinweise unten). Datei ersetzen oder in der Detailansicht anpassen.")
     st.stop()
 
 records, roster = split(imports)
@@ -557,7 +628,7 @@ def kv(rows):
     st.dataframe(pd.DataFrame(rows, columns=["Feld", "Wert"]), hide_index=True, width="stretch")
 
 
-with example_box:
+with example_box.container(border=True):
     st.markdown("#### Beispiel zur Bestätigung: Stichprobe ↔ Population ↔ Nachweis")
     st.caption("Die Logik dieses einen Beispiels (Zuordnung, Erkennung, Verknüpfung) wird identisch auf alle "
                f"{len(samples)} Stichprobenpositionen angewendet. Bestätigung genügt einmal.")

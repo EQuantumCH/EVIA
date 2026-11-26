@@ -8,7 +8,10 @@
 - Neue Nachweisformate: PDF (Text und Scan), PNG/JPG, TXT/MD/DOCX, mit Vorschau und Fundstellen.
 - Neue Regel «zum Zeitpunkt berechtigt» gegen eine Berechtigungsliste. **Die Berechtigungsliste muss als
   Kundennachweis mit hochgeladen werden**, sonst bleibt dieses Kriterium bei allen Samples offen.
-- Schritt 3: nur noch eine Bestätigung an einem Beispiel (Stichprobe ↔ Population ↔ Nachweis).
+- Schritt 3: nur noch eine Kachel. Vor der Analyse eine Übersicht («12 Nachweise hochgeladen»), danach ein
+  Beispiel (Stichprobe ↔ Population ↔ Nachweis), das einmal bestätigt wird. Alle übrigen Dateien werden im
+  Hintergrund mit den Vorschlägen des Agenten verarbeitet; Einzelansicht nur über den Schalter
+  «Alle Dateien einzeln anzeigen und anpassen».
 - Schritt 5: kurze Begründungen, Zusammenfassung, Nachforderung als Outlook-Entwurf (.eml);
   Tabs «Einzelkriterien» und «Fundstellen» entfernt (Details weiterhin im ZIP-Export).
 - Neue Dateien: `audit_agent/interpret.py`, `audit_agent/pipeline.py`, `scripts/generate_demo.py`,

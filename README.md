@@ -17,7 +17,8 @@ Kriterien je Stichprobenposition; das Audit-Team bestätigt jeden Schritt und en
    Spaltenköpfe und Beispielwerte. PDF/Bilder werden von der KI gelesen; unsichere Werte gelten nicht als Fakt.
    Rollen je Datei: Vorgangsnachweis, **Population**, Berechtigungsliste oder Kontext.
    **Einmalige Bestätigung an einem Beispiel**: Stichprobe ↔ Population ↔ Nachweis nebeneinander mit
-   Schlüsselabgleich und Original darunter. Details je Datei sind optional anpassbar.
+   Schlüsselabgleich und Original darunter (eine Kachel). Alle übrigen Dateien laufen im Hintergrund;
+   Einzelansicht je Datei nur über einen optionalen Schalter.
 4. **Verknüpfungsübersicht** je Sample (Population, Treffer, Duplikate, andere Systeme) → «Prüfung starten».
 5. **Ergebnis**: Zusammenfassung und kurze Begründung je Sample, Nachforderung als E-Mail-Entwurf
    (Download als .eml öffnet in Outlook einen bearbeitbaren Entwurf), Review und ZIP-Export.
