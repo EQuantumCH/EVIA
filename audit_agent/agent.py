@@ -5,6 +5,7 @@ import asyncio
 from pathlib import Path
 from .core import AuditCase
 from .tools import EvidenceTools
+from .connection import describe_api_error, http_options
 
 PROMPT_PATH = Path(__file__).with_name("instruction.txt")
 
@@ -19,20 +20,20 @@ def build_agent(case: AuditCase, model: str, api_key: str, llm=None):
     tools = EvidenceTools(case)
     client = None
     if llm is None:
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=45000))
+        client = genai.Client(api_key=api_key.strip(), http_options=http_options())
         llm = Gemini(model=model, client=client)
     agent = LlmAgent(
         name="audit_evidence_assistant",
         description="Ordnet Evidenzen einem ITGC-Objective zu und bereitet ein menschliches Review vor.",
         model=llm,
-        instruction=PROMPT_PATH.read_text(encoding="utf-8"),
+        instruction=(Path(__file__).with_name("instruction_flexible.txt") if getattr(case, "flexible", False) else PROMPT_PATH).read_text(encoding="utf-8"),
         tools=tools.functions(),
         generate_content_config=types.GenerateContentConfig(temperature=0, max_output_tokens=5000),
     )
     return agent, tools, client
 
 
-async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: float = 150):
+async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: float = 240):
     from google.adk.runners import Runner
     from google.adk.sessions import InMemorySessionService
     from google.adk.agents.run_config import RunConfig
@@ -52,8 +53,8 @@ async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: 
     async def consume():
         async for event in runner.run_async(
             user_id="demo_user", session_id=session.id,
-            new_message=types.Content(role="user", parts=[types.Part(text="Bearbeite das aktive Prüfobjective. Nutze die Werkzeuge, prüfe alle Dateien und liefere ein kurzes Review-Briefing.")]),
-            run_config=RunConfig(max_llm_calls=24),
+            new_message=types.Content(role="user", parts=[types.Part(text="Bearbeite die bestätigte Kontrolle. Nutze die Werkzeuge, prüfe die Nachweise je Stichprobe und alle Dateien und liefere ein kurzes Review-Briefing.")]),
+            run_config=RunConfig(max_llm_calls=30),
         ):
             # Do not expose model reasoning/thought parts or API secrets in exports.
             if getattr(event, "usage_metadata", None):
@@ -67,7 +68,7 @@ async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: 
 
     try:
         await asyncio.wait_for(consume(), timeout=timeout)
-        missing = set(case.documents) - {m["document_id"] for m in case.mappings}
+        missing = {d for d, doc in case.documents.items() if doc.segments} - {m["document_id"] for m in case.mappings}
         if not case.narrative or missing or not toolset.check_called:
             case.agent_error = (f"Agentenlauf unvollständig: {len(missing)} Dateien ohne Zuordnung; "
                                 f"Prüfwerkzeug aufgerufen: {toolset.check_called}; Abschluss vorhanden: {bool(case.narrative)}.")
@@ -76,8 +77,8 @@ async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: 
         case.log("KI-Zuordnung beenden", "complete", "adk", {"completed": case.agent_completed, "error": case.agent_error})
     except Exception as exc:
         # Provider errors can include request details. Export only a safe classification.
-        case.agent_error = f"KI-Lauf abgebrochen ({type(exc).__name__}). Schlüssel, Modellfreigabe, Kontingent und Netzwerk prüfen."
-        case.log("KI-Zuordnung abgebrochen", "complete", "adk", {"error_type": type(exc).__name__})
+        case.agent_error = "KI-Lauf abgebrochen: " + describe_api_error(exc)
+        case.log("KI-Zuordnung abgebrochen", "complete", "adk", {"error": case.agent_error})
     finally:
         await runner.close()
         if client is not None:
