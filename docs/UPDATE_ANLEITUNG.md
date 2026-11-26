@@ -6,8 +6,14 @@
 - Keine 80'000-Zeichen-Grenze mehr: Tabellen bis 100'000 Zeilen / 100 Spalten / 20 MB werden vollständig
   verarbeitet. Grenzen lösen eine sichtbare Fehlermeldung aus, nie eine stille Kürzung.
 - Neue Nachweisformate: PDF (Text und Scan), PNG/JPG, TXT/MD/DOCX, mit Vorschau und Fundstellen.
-- Neue Regel «zum Zeitpunkt berechtigt» gegen eine Berechtigungsliste. **Die Berechtigungsliste muss als
-  Kundennachweis mit hochgeladen werden**, sonst bleibt dieses Kriterium bei allen Samples offen.
+- Neue Regel «zum Zeitpunkt berechtigt» gegen eine Berechtigungsliste.
+- Nur noch **ein Upload-Feld** für alle Kundendateien (Nachweise, Population, Berechtigungsliste,
+  Richtlinien). Die Rolle jeder Datei erkennt der Agent selbst; das frühere Feld «Zusätzliche
+  Kontextnachweise» ist entfernt.
+- Drei deutlich markierte Bestätigungen (oranger Kasten mit Button, danach grüner Haken mit
+  «Zurücknehmen»): Annahmen der KI, Prüfkriterien und das Beispiel in Schritt 3. Ohne Bestätigung geht es
+  nicht weiter.
+- Hinweistexte unter den Uploads, in der Seitenleiste und neben dem Analyse-Button entfernt.
 - Schritt 3: nur noch eine Kachel. Vor der Analyse eine Übersicht («12 Nachweise hochgeladen»), danach ein
   Beispiel (Stichprobe ↔ Population ↔ Nachweis), das einmal bestätigt wird. Alle übrigen Dateien werden im
   Hintergrund mit den Vorschlägen des Agenten verarbeitet; Einzelansicht nur über den Schalter
@@ -41,10 +47,10 @@ Variante B (Web-Upload): Im Branch `version2` die geänderten Dateien hochladen
 ## 3. Funktionstest nach dem Update
 1. Text aus `data/demo/Kontrollbeschreibung.txt` einfügen → «Prüfkriterien vorschlagen».
    Erwartet: Genehmiger vorhanden, Genehmigung vor Produktivsetzung, Berechtigung als Senior zum Zeitpunkt.
-2. Kriterien bestätigen, `Stichprobe.csv` sowie Export, Berechtigungsliste, Scan-PDF und Screenshot
-   hochladen, Policy als Kontext.
-3. «Nachweise mit KI analysieren», Zuordnungen und Vorschau prüfen und bestätigen.
-4. Name erfassen, Verknüpfung bestätigen, «Prüfung starten».
+2. «Annahmen bestätigen» und «Prüfkriterien bestätigen». `Stichprobe.csv` links hochladen, rechts
+   Export, Berechtigungsliste, Scan-PDF, Screenshot und Policy zusammen hochladen.
+3. «Nachweise mit KI analysieren», Beispiel prüfen und «Beispiel bestätigen».
+4. Name erfassen, «Prüfung starten».
    Richtwert: 17 erfüllt, 3 Ausnahmen, 5 offen. SAP-Testfall (Ordner testfall-sap-changes, mit
    Berechtigungsliste und Population): 5 erfüllt, 4 Ausnahmen, 1 offen. Abweichungen der KI (z.B. andere Zuordnung) in der
    Oberfläche korrigieren und für Folie 15 (Golden Set) dokumentieren.

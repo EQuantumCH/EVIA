@@ -39,6 +39,23 @@ ss.setdefault("analysis", {})
 ss.setdefault("spec_version", 0)
 
 
+def confirm_gate(key, text, button_label, hint=""):
+    """Deutlich sichtbare Bestätigung: oranger Kasten mit Button, danach grüner Haken."""
+    if ss.get(key):
+        c1, c2 = st.columns([6, 1], vertical_alignment="center")
+        c1.success("✅ **Bestätigt:** " + text)
+        if c2.button("Zurücknehmen", key=key + "_undo"):
+            ss[key] = False
+            st.rerun()
+        return True
+    with st.container(border=True):
+        st.warning("🟠 **Bestätigung erforderlich**  \n" + text + (f"  \n_{hint}_" if hint else ""))
+        if st.button("✔ " + button_label, type="primary", key=key + "_btn"):
+            ss[key] = True
+            st.rerun()
+    return False
+
+
 def sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -105,7 +122,6 @@ with st.sidebar:
     st.divider()
     st.markdown("**Ablauf**\n1. Kontrolle beschreiben\n2. Kriterien bestätigen\n3. Dateien hochladen\n"
                 "4. Erkennung und Zuordnung prüfen\n5. Verknüpfung bestätigen und Prüfung starten")
-    st.caption("Nur synthetische Lehrdaten verwenden. Beim KI-Einsatz werden Inhalte an Gemini gesendet.")
     if st.button("Neue Prüfung (alles zurücksetzen)"):
         for k in list(ss.keys()):
             if k != "api_key":
@@ -149,6 +165,20 @@ st.markdown(f"**Abgeleiteter Prüfprozess:** {spec.get('process') or 'nicht erka
             f"**Prüfziel:** {spec.get('objective', '')}")
 if spec.get("assumptions"):
     st.markdown("**Annahmen der KI (bitte prüfen):**\n" + "\n".join(f"- {a}" for a in spec["assumptions"]))
+    assumptions_key = "assumptions_ok_" + sha(json.dumps(spec["assumptions"], ensure_ascii=False).encode())[:16]
+    if not confirm_gate(assumptions_key, "Ich habe die Annahmen der KI geprüft und sie stimmen.", "Annahmen bestätigen",
+                        hint="Falls eine Annahme nicht stimmt: unten «Vorschlag in Worten korrigieren»."):
+        with st.expander("Vorschlag in Worten korrigieren"):
+            fb = st.text_area("Was soll die KI anders interpretieren?", key=f"feedback_a_{ss['spec_version']}")
+            if st.button("Vorschlag überarbeiten", key="rework_assumptions", disabled=not (fb.strip() and llm)):
+                with st.spinner("KI überarbeitet den Vorschlag …"):
+                    try:
+                        ss["spec"] = propose_control(llm, description, fb, spec)
+                        ss["spec_version"] += 1
+                        st.rerun()
+                    except Exception as exc:
+                        st.error("Überarbeitung nicht möglich: " + (describe_api_error(exc) if not isinstance(exc, ValueError) else str(exc)))
+        st.stop()
 
 field_names = [f for f in spec.get("fields", {})]
 refs = [""] + [f"evidence.{f}" for f in ["user_id", "system", "reference_id", *[f for f in field_names if f not in {"user_id", "system", "reference_id"}]]] + [f"sample.{f}" for f in SAMPLE_TYPES]
@@ -274,23 +304,16 @@ st.markdown("**So wird die Kontrolle geprüft:**")
 lines = [f"- **{r['id']}** · {r['label']} → _{rule_text(r)}_ (automatisch im Code)" for r in control.rules]
 lines += [f"- **{m['id']}** · {m['text']} → ⚠ manuell / offen: {m['reason']}" for m in control.manual_checks]
 st.markdown("\n".join(lines))
-st.caption("Verknüpfung über " + " + ".join(control.match_fields) + " (exakt, ohne Ähnlichkeitsabgleich). "
-           + ("Für die Berechtigungsprüfung wird eine Rollen-/Berechtigungsliste mit Gültigkeiten benötigt." if control.uses_roster() else ""))
-criteria_ok = st.checkbox("Ich habe die Interpretation geprüft und bestätige die Prüfkriterien.", key="criteria_ok_" + control.digest()[:16])
+criteria_ok = confirm_gate("criteria_ok_" + control.digest()[:16], "Ich habe die Interpretation geprüft und die Prüfkriterien stimmen.", "Prüfkriterien bestätigen")
 
 # ------------------------------------------------------------------ 2. uploads
 st.subheader("2 · Stichprobe und Nachweise hochladen")
 u1, u2 = st.columns(2)
 with u1:
     sample_upload = st.file_uploader("Interne Stichprobe (CSV oder Excel, festes Format)", type=["csv", "xlsx"], key="samples")
-    st.caption("Spalten: sample_id, user_id, system, event_at, reference_id · event_at mit UTC-Offset.")
-    if control.uses_roster():
-        st.caption("⚠ Für diese Kontrolle zusätzlich die **Berechtigungsliste** (Person, Rolle, gültig ab/bis) als Kundennachweis hochladen.")
 with u2:
-    customer_uploads = st.file_uploader("Kundennachweise (Excel, CSV, PDF, Screenshots, Textdokumente)", type=FILE_TYPES,
-                                        accept_multiple_files=True, key="customers")
-context_uploads = st.file_uploader("Zusätzliche Kontextnachweise (optional, z.B. Richtlinien)", type=FILE_TYPES,
-                                   accept_multiple_files=True, key="contexts")
+    customer_uploads = st.file_uploader("Kundennachweise inkl. Berechtigungsliste und Richtlinien (Excel, CSV, PDF, Screenshots, Text)",
+                                        type=FILE_TYPES, accept_multiple_files=True, key="customers")
 
 if not criteria_ok:
     st.info("Bitte zuerst die Prüfkriterien bestätigen.")
@@ -299,9 +322,10 @@ if not sample_upload or not customer_uploads:
     st.info("Bitte Stichprobe und mindestens einen Kundennachweis hochladen.")
     st.stop()
 customer_files = [(f.name, f.getvalue()) for f in customer_uploads]
-context_files = [(f.name, f.getvalue()) for f in (context_uploads or [])]
-if len(customer_files) + len(context_files) > MAX_FILES:
-    st.error(f"Maximal {MAX_FILES} Kunden- und Kontextdateien pro Lauf.")
+# One upload field: the role of each file (evidence, population, authorization list, context) is recognised automatically.
+context_files = []
+if len(customer_files) > MAX_FILES:
+    st.error(f"Maximal {MAX_FILES} Kundendateien pro Lauf.")
     st.stop()
 try:
     sample_raw = sample_upload.getvalue()
@@ -318,12 +342,7 @@ documents_to_read = [(n, r) for n, r in customer_files if "." + suffix(n) in DOC
 tables = [(n, r) for n, r in customer_files if suffix(n) in TABLE_SUFFIXES]
 akey = lambda name, raw: sha(raw) + "|" + control.digest()[:16] + "|" + name
 pending = [(n, r) for n, r in customer_files if akey(n, r) not in ss["analysis"]]
-a1, a2 = st.columns([1, 3])
-with a1:
-    analyse = st.button("Nachweise mit KI analysieren", type="primary", disabled=not (llm and pending))
-with a2:
-    st.caption(f"{len(tables)} Tabellen werden vollständig per Code eingelesen; die KI erhält nur Spaltenköpfe und Beispielwerte. "
-               f"{len(documents_to_read)} PDF/Bild/Textdokumente werden von der KI gelesen; jede Angabe erscheint mit Fundstelle.")
+analyse = st.button("Nachweise mit KI analysieren", type="primary", disabled=not (llm and pending))
 if analyse:
     bar = st.progress(0.0, "Analyse läuft …")
     for i, (name, raw) in enumerate(pending, 1):
@@ -580,9 +599,7 @@ def auto_document(name, raw):
 
 problems = []
 example_box = st.container()
-details = st.toggle(f"Alle {len(customer_files)} Dateien einzeln anzeigen und anpassen (optional)", key="details_view",
-                    help="Standardmässig werden alle Nachweise im Hintergrund mit den Vorschlägen des Agenten verarbeitet. "
-                         "Anpassungen hier gelten, solange diese Ansicht eingeschaltet ist.")
+details = st.toggle(f"Alle {len(customer_files)} Dateien einzeln anzeigen", key="details_view")
 for name, raw in customer_files:
     try:
         if details:
@@ -676,10 +693,11 @@ with example_box.container(border=True):
     if ev_row and ev_row["_source"]["name"] in files_by_name and ("." + suffix(ev_row["_source"]["name"]) in IMAGE_SUFFIXES or suffix(ev_row["_source"]["name"]) == "pdf"):
         name_ = ev_row["_source"]["name"]
         st.image(cached_preview(name_, files_by_name[name_], 1), caption=f"Original des Nachweises: {name_}", width=760)
-    example_ok = bool(ev_row) and st.checkbox(
+    example_ok = bool(ev_row) and confirm_gate(
+        "example_ok_" + sha(json.dumps([control.digest(), sha(sample_raw), receipts], sort_keys=True, default=str).encode())[:16],
         f"Am Beispiel {example_id} geprüft: Stichprobe, Population und Nachweis sind korrekt verknüpft und die erkannten Werte stimmen "
         "mit dem Original überein. Gleiche Logik für alle Nachweise übernehmen.",
-        key="example_ok_" + sha(json.dumps([control.digest(), sha(sample_raw), receipts], sort_keys=True, default=str).encode())[:16])
+        "Beispiel bestätigen")
 
 # ------------------------------------------------------------------ 4. linking & start
 st.subheader("4 · Übersicht der Verknüpfung und Prüfung starten")
@@ -696,7 +714,7 @@ st.caption(f"{len(records):,} vereinheitlichte Nachweiszeilen vollständig berü
            ". Fehlende, mehrdeutige oder widersprüchliche Treffer bleiben in der Prüfung offen.")
 if control.uses_roster() and roster is None:
     st.error("Keine Berechtigungsliste hochgeladen bzw. zugeordnet: Das Kriterium «zum Zeitpunkt berechtigt» bleibt bei allen Samples offen. "
-             "Liste mit Person, Rolle, gültig ab/bis unter Schritt 2 hochladen.")
+             "Liste mit Person, Rolle, gültig ab/bis bei den Kundennachweisen hochladen. Ist sie schon hochgeladen, in Schritt 3 «Alle Dateien einzeln anzeigen» öffnen und bei der Datei die Rolle «Berechtigungsliste» wählen.")
 reviewer = st.text_input("Name der prüfenden Person", key="reviewer")
 fingerprint = sha(json.dumps({"c": control.digest(), "s": sha(sample_raw), "r": receipts}, sort_keys=True, default=str).encode())[:16]
 if not example_ok:
