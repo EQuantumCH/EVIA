@@ -45,6 +45,38 @@ def identity(value, case_sensitive=False):
     return result if case_sensitive else result.casefold()
 
 
+_ID_TOKEN = r"[A-Za-z0-9][A-Za-z0-9_.:/\\@-]*"
+_ID_FIRST = re.compile(rf"^({_ID_TOKEN})\s*(?:\((?P<a>[^()]+)\)|\[(?P<b>[^\[\]]+)\]|\s[-–|,]\s*(?P<c>.+)|,\s*(?P<d>.+))$")
+_ID_LAST = re.compile(rf"^(?P<name>[^()\[\]]+?)\s*[\(\[]\s*({_ID_TOKEN})\s*[\)\]]$")
+
+
+def id_value(value):
+    """Identifier without an attached display name, e.g. «SEN02 (Beat Beispiel)» → «SEN02».
+
+    Only the two explicit patterns «ID (Name)» and «Name (ID)» (also with [ ], « - » or «, ») are split, and
+    only when the ID part contains a digit and the name part contains none. Everything else stays unchanged;
+    there is no fuzzy or name-based matching.
+    """
+    text = text_value(value)
+    match = _ID_FIRST.match(text)
+    if match:
+        token = match.group(1)
+        name = next(g for g in (match.group("a"), match.group("b"), match.group("c"), match.group("d")) if g is not None)
+        if _id_pair(token, name):
+            return token
+    match = _ID_LAST.match(text)
+    if match:
+        token, name = match.group(2), match.group("name")
+        if _id_pair(token, name):
+            return token
+    return text
+
+
+def _id_pair(token, name):
+    return bool((re.search(r"\d", token) or "@" in token) and not re.search(r"\d", name)
+                and len(re.findall(r"[^\W\d_]", name)) >= 2)
+
+
 def _workbook(raw):
     if len(raw) > MAX_BYTES:
         raise ValueError(f"Excel: maximal {MAX_BYTES // (1024 * 1024)} MiB je Datei.")
@@ -436,6 +468,8 @@ def normalize_table(table, fields, mapping, options):
                         if translated not in spec["values"]:
                             raise ValueError(f"Statuswert «{raw}» nicht einer erlaubten Kategorie zugeordnet.")
                         row[field] = translated
+                elif spec["type"] == "id":
+                    row[field] = id_value(value)
                 else:
                     row[field] = text_value(value)
             except (ValueError, TypeError, InvalidOperation, OverflowError) as exc:

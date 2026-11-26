@@ -786,8 +786,6 @@ with tabs[1]:
     mailto = f"mailto:{quote(to)}?subject={quote(subject)}&body={quote(body)}"
     if len(mailto) < 1900:
         m2.link_button("Im Standard-Mailprogramm öffnen", mailto)
-    else:
-        m2.caption("Für den direkten Mail-Link ist der Text zu lang; bitte die .eml-Datei verwenden.")
 with tabs[2]:
     st.caption("Demonstrationsreview ohne authentifizierte Rollen. Ergebnisse vor Sitzungsende herunterladen.")
     with st.form("review"):

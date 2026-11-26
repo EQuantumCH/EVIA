@@ -282,3 +282,15 @@ def test_agent_tool_pages_all_sample_evidence_and_declares_for_adk():
     from google.adk.tools import FunctionTool
     for fn in tools.functions():
         assert FunctionTool(fn)._get_declaration().name == fn.__name__
+
+
+def test_id_values_drop_attached_display_names():
+    from audit_agent.importer import id_value
+    assert id_value("SEN02 (Beat Beispiel)") == "SEN02"
+    assert id_value("Beat Beispiel (SEN02)") == "SEN02"
+    assert id_value("SEN02 - Beat Beispiel") == "SEN02"
+    # Nothing else is split or guessed.
+    assert id_value("CHG-260210") == "CHG-260210"
+    assert id_value("Beat Beispiel") == "Beat Beispiel"
+    assert id_value("SEN02 (SEN03)") == "SEN02 (SEN03)"
+    assert id_value("CHG-260210 (Release 2)") == "CHG-260210 (Release 2)"
