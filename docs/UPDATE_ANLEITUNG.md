@@ -7,10 +7,10 @@
   verarbeitet. Grenzen lösen eine sichtbare Fehlermeldung aus, nie eine stille Kürzung.
 - Neue Nachweisformate: PDF (Text und Scan), PNG/JPG, TXT/MD/DOCX, mit Vorschau und Fundstellen.
 - Neue Regel «zum Zeitpunkt berechtigt» gegen eine Berechtigungsliste.
-- Nur noch **ein Upload-Feld** für alle Kundendateien (Nachweise, Population, Berechtigungsliste,
-  Richtlinien). Die Rolle jeder Datei erkennt der Agent selbst; das frühere Feld «Zusätzliche
-  Kontextnachweise» ist entfernt.
-- Drei deutlich markierte Bestätigungen (oranger Kasten mit Button, danach grüner Haken mit
+- Upload: «Kundennachweise» nur für die Evidenzen (z.B. Screenshots, Exporte), «Weitere Unterlagen» für
+  Population, Berechtigungsliste und Richtlinien. Intern werden beide Felder gleich behandelt; die Rolle
+  jeder Datei erkennt der Agent selbst.
+- Drei deutlich markierte Bestätigungen (gelber Kasten mit Button, danach grüner Haken mit
   «Zurücknehmen»): Annahmen der KI, Prüfkriterien und das Beispiel in Schritt 3. Ohne Bestätigung geht es
   nicht weiter.
 - Hinweistexte unter den Uploads, in der Seitenleiste und neben dem Analyse-Button entfernt.
@@ -48,7 +48,7 @@ Variante B (Web-Upload): Im Branch `version2` die geänderten Dateien hochladen
 1. Text aus `data/demo/Kontrollbeschreibung.txt` einfügen → «Prüfkriterien vorschlagen».
    Erwartet: Genehmiger vorhanden, Genehmigung vor Produktivsetzung, Berechtigung als Senior zum Zeitpunkt.
 2. «Annahmen bestätigen» und «Prüfkriterien bestätigen». `Stichprobe.csv` links hochladen, rechts
-   Export, Berechtigungsliste, Scan-PDF, Screenshot und Policy zusammen hochladen.
+   Export, Scan-PDF und Screenshot; Berechtigungsliste und Policy unter «Weitere Unterlagen».
 3. «Nachweise mit KI analysieren», Beispiel prüfen und «Beispiel bestätigen».
 4. Name erfassen, «Prüfung starten».
    Richtwert: 17 erfüllt, 3 Ausnahmen, 5 offen. SAP-Testfall (Ordner testfall-sap-changes, mit

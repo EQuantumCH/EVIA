@@ -307,8 +307,10 @@ u1, u2 = st.columns(2)
 with u1:
     sample_upload = st.file_uploader("Interne Stichprobe (CSV oder Excel, festes Format)", type=["csv", "xlsx"], key="samples")
 with u2:
-    customer_uploads = st.file_uploader("Kundennachweise inkl. Berechtigungsliste und Richtlinien (Excel, CSV, PDF, Screenshots, Text)",
+    customer_uploads = st.file_uploader("Kundennachweise (Excel, CSV, PDF, Screenshots, Text)",
                                         type=FILE_TYPES, accept_multiple_files=True, key="customers")
+context_uploads = st.file_uploader("Weitere Unterlagen (z.B. Population, Berechtigungsliste, Richtlinien)", type=FILE_TYPES,
+                                   accept_multiple_files=True, key="contexts")
 
 if not criteria_ok:
     st.info("Bitte zuerst die Prüfkriterien bestätigen.")
@@ -317,10 +319,13 @@ if not sample_upload or not customer_uploads:
     st.info("Bitte Stichprobe und mindestens einen Kundennachweis hochladen.")
     st.stop()
 customer_files = [(f.name, f.getvalue()) for f in customer_uploads]
-# One upload field: the role of each file (evidence, population, authorization list, context) is recognised automatically.
-context_files = []
-if len(customer_files) > MAX_FILES:
-    st.error(f"Maximal {MAX_FILES} Kundendateien pro Lauf.")
+# Both upload fields are treated alike: tables (e.g. population, authorization list) are recognised like
+# customer evidence; the role of each file is detected automatically. Other documents serve as context.
+context_files = [(f.name, f.getvalue()) for f in (context_uploads or [])]
+customer_files += [(n, r) for n, r in context_files if suffix(n) in TABLE_SUFFIXES and (n, r) not in customer_files]
+context_files = [(n, r) for n, r in context_files if suffix(n) not in TABLE_SUFFIXES]
+if len(customer_files) + len(context_files) > MAX_FILES:
+    st.error(f"Maximal {MAX_FILES} Dateien pro Lauf.")
     st.stop()
 try:
     sample_raw = sample_upload.getvalue()
@@ -600,9 +605,14 @@ for name, raw in customer_files:
         if details:
             status = "🤖" if akey(name, raw) in ss["analysis"] else "·"
             with st.expander(f"{status} {name}", expanded=False):
-                table_section(name, raw) if suffix(name) in TABLE_SUFFIXES else document_section(name, raw)
+                if suffix(name) in TABLE_SUFFIXES:
+                    table_section(name, raw)
+                else:
+                    document_section(name, raw)
+        elif suffix(name) in TABLE_SUFFIXES:
+            auto_table(name, raw)
         else:
-            auto_table(name, raw) if suffix(name) in TABLE_SUFFIXES else auto_document(name, raw)
+            auto_document(name, raw)
     except Exception as exc:
         ready = False
         problems.append(f"{name}: {type(exc).__name__}: {exc}")
@@ -709,7 +719,7 @@ st.caption(f"{len(records):,} vereinheitlichte Nachweiszeilen vollständig berü
            ". Fehlende, mehrdeutige oder widersprüchliche Treffer bleiben in der Prüfung offen.")
 if control.uses_roster() and roster is None:
     st.error("Keine Berechtigungsliste hochgeladen bzw. zugeordnet: Das Kriterium «zum Zeitpunkt berechtigt» bleibt bei allen Samples offen. "
-             "Liste mit Person, Rolle, gültig ab/bis bei den Kundennachweisen hochladen. Ist sie schon hochgeladen, in Schritt 3 «Alle Dateien einzeln anzeigen» öffnen und bei der Datei die Rolle «Berechtigungsliste» wählen.")
+             "Liste mit Person, Rolle, gültig ab/bis unter «Weitere Unterlagen» hochladen. Ist sie schon hochgeladen, in Schritt 3 «Alle Dateien einzeln anzeigen» öffnen und bei der Datei die Rolle «Berechtigungsliste» wählen.")
 reviewer = st.text_input("Name der prüfenden Person", key="reviewer")
 fingerprint = sha(json.dumps({"c": control.digest(), "s": sha(sample_raw), "r": receipts}, sort_keys=True, default=str).encode())[:16]
 if not example_ok:
