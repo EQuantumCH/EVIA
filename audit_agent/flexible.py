@@ -18,7 +18,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from .core import AuditCase, csv_rows, parse_time, OK, OPEN, EXCEPTION, OUTSIDE
-from .importer import identity, parse_datetime, read_table, suggest_columns, suggest_header_row, text_value
+from .importer import identity, match_category, parse_datetime, read_table, suggest_columns, suggest_header_row, text_value
 
 SAMPLE_COLUMNS = ["sample_id", "user_id", "system", "event_at", "reference_id"]
 SAMPLE_TYPES = {"sample_id": "id", "user_id": "id", "system": "id", "event_at": "datetime", "reference_id": "id"}
@@ -526,15 +526,8 @@ def add_deadline(start, d, zone):
 
 
 def _category(value, deadlines):
-    """Exact category key, also «P3 - Medium» or «3 - Moderate» for key «P3»/«3»; nothing fuzzy beyond that."""
-    text = text_value(value).casefold().strip()
-    bare = lambda x: re.sub(r"^(p|prio|priority|priorität)\s*(?=\d)", "", x)
-    for key in deadlines:
-        k = key.casefold().strip()
-        for a, b in [(text, k), (bare(text), bare(k))]:
-            if a and b and (a == b or re.match(re.escape(b) + r"(?![0-9a-z])", a)):
-                return key
-    return None
+    """Deadline key for a category value («3 - Medium», «P3», «Medium» → «P3»); see match_category."""
+    return match_category(value, list(deadlines))
 
 
 def evaluate_deadline(rule, control, sample, record, now=None):

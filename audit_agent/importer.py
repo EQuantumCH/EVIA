@@ -81,6 +81,33 @@ def _id_pair(token, name):
                 and len(re.findall(r"[^\W\d_]", name)) >= 2)
 
 
+_LEVEL = re.compile(r"^\s*(?:p|prio|priority|priorität|prioritaet|stufe|level|sev|severity)?\s*[-:.]?\s*(\d+)(?![\d.,:/])", re.I)
+
+
+def match_category(value, categories):
+    """Category for a value written differently, e.g. «3 - Medium», «Priority 3» or «Medium» → «P3»/«P3 Medium».
+
+    Exact (case-insensitive) first; then the same leading level number; then a shared word that occurs in
+    exactly one category. Returns None if nothing or more than one category fits; nothing is guessed.
+    """
+    text = text_value(value).strip()
+    if not text:
+        return None
+    exact = [c for c in categories if text_value(c).strip().casefold() == text.casefold()]
+    if len(exact) == 1:
+        return exact[0]
+    level = _LEVEL.match(text)
+    if level:
+        same = [c for c in categories if (m := _LEVEL.match(text_value(c))) and int(m.group(1)) == int(level.group(1))]
+        if len(same) == 1:
+            return same[0]
+        if same:
+            return None
+    words = {w for w in re.findall(r"[^\W\d_]{3,}", text.casefold()) if w not in {"prio", "priority", "priorität", "stufe", "level"}}
+    hits = [c for c in categories if words & set(re.findall(r"[^\W\d_]{3,}", text_value(c).casefold()))]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _workbook(raw):
     if len(raw) > MAX_BYTES:
         raise ValueError(f"Excel: maximal {MAX_BYTES // (1024 * 1024)} MiB je Datei.")
@@ -470,7 +497,10 @@ def normalize_table(table, fields, mapping, options):
                         row[field] = allowed[text_value(translated).casefold()]
                     else:
                         if translated not in spec["values"]:
-                            raise ValueError(f"Statuswert «{raw}» nicht einer erlaubten Kategorie zugeordnet.")
+                            matched = match_category(translated, spec["values"])
+                            if matched is None:
+                                raise ValueError(f"Statuswert «{raw}» nicht einer erlaubten Kategorie zugeordnet.")
+                            translated = matched
                         row[field] = translated
                 elif spec["type"] == "id":
                     row[field], alias = split_id(value)

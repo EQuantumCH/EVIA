@@ -89,7 +89,11 @@ Rahmen (fest):
   Einheiten: hours (Kalenderstunden), days (Kalendertage), workdays (Mo–Fr). Ist nichts erledigt und die
   Frist abgelaufen, ist das eine Ausnahme.
 - "missing":"fail" setzen, wenn bereits das Fehlen eines Werts die Kontrolle verletzt (z.B. kein Ticket,
-  keine Genehmigung vorhanden). Sonst bleibt ein fehlender Wert offen (nachfordern).
+  keine Genehmigung vorhanden). Werte, die erst später vorhanden sein müssen (z.B. Lösung oder lösende
+  Person erst beim Schliessen), nicht mit fail markieren; deren Fehlen deckt eine Fristregel ab.
+  Sonst bleibt ein fehlender Wert offen (nachfordern).
+- Kategorien wie Prioritäten als Feldtyp text anlegen (Schreibweisen variieren, z.B. "P3", "3 - Medium");
+  die Fristregel ordnet sie selbst zu.
 - match_fields: system plus reference_id und/oder user_id, je nachdem, womit Nachweise eindeutig
   einer Stichprobenposition zugeordnet werden (Vorgänge: reference_id; Benutzerkonten: user_id).
 
@@ -268,6 +272,10 @@ nicht nur Beispiele. Für jedes Feld:
 fundstelle: Seite und Position (z.B. "Seite 1, Tabelle, Zeile 3" oder "Screenshot, Feld 'Approved by'").
 quote: kurzer wortgetreuer Textausschnitt der Fundstelle (max. 200 Zeichen).
 Unleserliche Bereiche in unreadable auflisten. Nichts erfinden.
+Zeigt der Nachweis ausdrücklich, dass zu einer Kennung NICHTS existiert (z.B. Suche/Filter/Liste ohne Treffer,
+"No records", "0 Ergebnisse", leere Tabelle für eine genannte ID), erfasse trotzdem einen Datensatz: nur die
+gesuchte Kennung (z.B. reference_id oder user_id, so wie im Filter/Suchbegriff geschrieben), die übrigen Felder
+weglassen, fundstelle = Suchkriterium, quote = Hinweis wie "No records to display". Das belegt das Fehlen.
 {text_hint}
 Antworte nur mit JSON:
 {{"role":"evidence","document_summary":"...","records":[{{"fundstelle":"...","quote":"...","values":{{"<feld>":{{"value":"...","certain":true}}}}}}],

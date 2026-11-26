@@ -339,3 +339,14 @@ def test_deadline_by_priority_in_hours_and_working_days():
     assert never["status"] == "AUSNAHME" and "nicht erledigt" in never["short"]
     unknown = evaluate_deadline(rule, c, {}, ev(a="2026-03-07T07:03:00+00:00", b=None, p="P9"))
     assert unknown["status"] == "OFFEN"
+
+
+def test_category_values_in_any_spelling():
+    from audit_agent.importer import match_category
+    levels = ["P1", "P2", "P3", "P4"]
+    assert match_category("3 - Medium", levels) == "P3"
+    assert match_category("Priority 4", levels) == "P4"
+    assert match_category("P34", levels) is None and match_category("High", levels) is None
+    named = ["P1 Critical", "P2 High", "P3 Medium", "P4 Low"]
+    assert match_category("High", named) == "P2 High" and match_category("3 - Medium", named) == "P3 Medium"
+    assert match_category("Medium", ["Low", "Medium", "High"]) == "Medium"
