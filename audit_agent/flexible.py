@@ -41,10 +41,12 @@ BASE_FIELDS = {
 # Fixed internal schema for authorization lists (who held which role when).
 ROSTER_FIELDS = {
     "person_id": {"type": "id", "label": "Person / Benutzer-ID", "aliases": ["user_id", "Benutzer", "Benutzer-ID", "Mitarbeiter", "Mitarbeiter-ID", "Personalnummer", "Login", "User", "Genehmiger", "Name"]},
-    "role": {"type": "text", "label": "Rolle / Funktion", "aliases": ["Rolle", "Role", "Funktion", "Stufe", "Level", "Berechtigung", "Position", "Grade"]},
+    "role": {"type": "text", "label": "Rolle / Funktion", "aliases": ["Rolle", "Role", "Funktion", "Stufe", "Level", "Berechtigung", "Position", "Grade", "Stelle", "Jobtitel", "Job Title", "Titel"]},
     "valid_from": {"type": "datetime", "label": "Gültig ab", "aliases": ["gültig ab", "valid from", "von", "Beginn", "Start", "Eintritt in Rolle"]},
     "valid_to": {"type": "datetime", "label": "Gültig bis", "aliases": ["gültig bis", "valid to", "bis", "Ende", "End", "Austritt aus Rolle"]},
     "system": {"type": "id", "label": "System (optional)", "aliases": ["Applikation", "Application", "Zielsystem"]},
+    "person_name": {"type": "text", "label": "Name oder E-Mail (optional, zweite Kennung)",
+                    "aliases": ["Name", "Vollständiger Name", "Mitarbeitername", "Display Name", "E-Mail", "Email", "Mail"]},
 }
 ROLES = {"evidence": "Vorgangsnachweis (zu Stichprobe)", "population": "Population / Grundgesamtheit",
          "roster": "Berechtigungs-/Rollenliste", "context": "Nur Kontext (keine Regelprüfung)"}
@@ -341,6 +343,19 @@ def _resolve(ref, sample, record):
     return record.get(field), record.get("_precision", {}).get(field), record.get("_errors", {}).get(field), field in record
 
 
+def person_keys(ref, sample, record, case_sensitive=False):
+    """All exact keys of a person reference: the identifier and an attached display name, if any."""
+    scope, field = ref.split(".", 1)
+    source = sample if scope == "sample" else record
+    values = [source.get(field), (source.get("_alias") or {}).get(field)]
+    return {identity(v, case_sensitive) for v in values if text_value(v)}
+
+
+def roster_keys(row, case_sensitive=False):
+    values = [row.get("person_id"), (row.get("_alias") or {}).get("person_id"), row.get("person_name")]
+    return {identity(v, case_sensitive) for v in values if text_value(v)}
+
+
 def _bound(value, precision, zone, end):
     """Validity bounds: a date-only bound covers the whole local day."""
     dt = parse_time(value)
@@ -366,8 +381,13 @@ def evaluate_authorization(rule, control, sample, record, roster):
         return result
     zone = ZoneInfo(control.timezone)
     at_dt = parse_time(at)
-    key = identity(person, control.id_case_sensitive)
-    rows = [r for r in roster if identity(r.get("person_id"), control.id_case_sensitive) == key]
+    # Exact match on the identifier or the full name/e-mail; no partial or similarity matching.
+    keys = person_keys(rule["left"], sample, record, control.id_case_sensitive)
+    rows = [r for r in roster if roster_keys(r, control.id_case_sensitive) & keys]
+    persons = {identity(r.get("person_id") or r.get("person_name"), control.id_case_sensitive) for r in rows}
+    if len(persons) > 1:
+        result["reason"] = "Mehrere Personen der Berechtigungsliste passen (" + ", ".join(sorted(persons)) + "). Eindeutige Kennung klären."
+        return result
     if not rows:
         result["status"] = EXCEPTION if rule.get("missing") == "fail" else OPEN
         result["reason"] = "Person nicht in der bestätigten Berechtigungsliste. Vollständigkeit der Liste und Berechtigung klären."
@@ -496,13 +516,23 @@ def evaluate_rule(rule, control, sample, record, roster=None):
                     return value
                 left = typed(left)
                 right = [typed(v) for v in right] if op in {"in", "not_in"} else typed(right)
+                if op in {"equals", "not_equals"} and "right" in rule and {lt, rt} <= {"id", "text"}:
+                    # Identifier or attached display name: a shared exact key counts as the same person.
+                    shared = bool(person_keys(rule["left"], sample, record, control.id_case_sensitive)
+                                  & person_keys(rule["right"], sample, record, control.id_case_sensitive))
+                    left, right = shared, True
+                    if op == "not_equals":
+                        left, right = not shared, True
+                    op_eff = "equals"
+                else:
+                    op_eff = op
                 operations = {"equals": lambda: left == right, "not_equals": lambda: left != right,
                               "in": lambda: left in right, "not_in": lambda: left not in right,
                               "gte": lambda: left >= right, "lte": lambda: left <= right,
                               "gt": lambda: left > right, "lt": lambda: left < right}
                 if op in {"gte", "lte", "gt", "lt"} and lt != "number":
                     raise ValueError("Grössenvergleich benötigt Zahlenfelder.")
-                passed = operations[op]()
+                passed = operations[op_eff]()
         if not passed and "defer_failure_until" in rule:
             gate = rule["defer_failure_until"]
             event, ep, ee, _ = _resolve(gate["event"], sample, record)
@@ -677,7 +707,7 @@ class FlexibleCase(AuditCase):
                     f["sources"] += [r["_source"] for r in link["partial"]]
             else:
                 matches = link["matches"]
-                merged = {"_precision": {}, "_errors": {}}
+                merged = {"_precision": {}, "_errors": {}, "_alias": {}}
                 conflicts = []
                 for row in matches:
                     f["sources"].append(row["_source"])
@@ -693,6 +723,7 @@ class FlexibleCase(AuditCase):
                             if field in row["_precision"]:
                                 merged["_precision"][field] = row["_precision"][field]
                     merged["_errors"].update(row["_errors"])
+                    merged["_alias"].update(row.get("_alias") or {})
                 prefix = f"{len(matches)} Fundstellen, identische Werte. " if len(matches) > 1 and not conflicts else ""
                 if conflicts:
                     f["reason"] = "Widersprüchliche Nachweise in: " + ", ".join(sorted(set(conflicts))) + ". Fundstellen: " + "; ".join(s["name"] + " / " + s["locator"] for s in f["sources"][:6]) + ". Historie klären."

@@ -252,6 +252,7 @@ Aufgabe: Erfasse JEDEN erkennbaren Datensatz (z.B. jede Tabellenzeile, jedes Tic
 nicht nur Beispiele. Für jedes Feld:
 - value: Text GENAU wie im Dokument geschrieben (keine Umformatierung von Datum/Uhrzeit, keine Ergänzung).
   Steht nur ein Datum ohne Uhrzeit da, gib nur das Datum zurück. Fehlt ein Wert, lass das Feld weg.
+  Personen genau so übernehmen, wie sie dastehen (Kennung und/oder Name, z.B. "SEN02 (Beat Beispiel)").
 - certain: false, wenn der Wert unleserlich, abgeschnitten, mehrdeutig oder geraten ist.
 fundstelle: Seite und Position (z.B. "Seite 1, Tabelle, Zeile 3" oder "Screenshot, Feld 'Approved by'").
 quote: kurzer wortgetreuer Textausschnitt der Fundstelle (max. 200 Zeichen).
