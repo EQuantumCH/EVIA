@@ -17,7 +17,8 @@ from audit_agent.connection import describe_api_error
 from audit_agent.core import EXCEPTION, IMAGE_SUFFIXES, MAX_FILES, OK, OPEN, OUTSIDE, ingest, stamp
 from audit_agent.flexible import (OPS, OP_LABELS, ROLES, SAMPLE_TYPES, TYPES, FlexibleCase, control_from_spec,
                                   Linker, link_preview, link_summary, load_fixed_samples, pick_example,
-                                  local_time, overview, population_note, rule_text)
+                                  evaluate_authorization, local_time, overview, person_keys, population_note,
+                                  roster_keys, rule_text)
 from audit_agent.flexible_report import export_zip
 from audit_agent.importer import TABLE_SUFFIXES, identity, name_key, read_table, sheet_names, suggest_header_row, text_value
 from audit_agent.interpret import (DOCUMENT_SUFFIXES, GeminiJSON, document_text, extract_document,
@@ -33,7 +34,7 @@ FILE_TYPES = sorted({*TABLE_SUFFIXES, *[s.lstrip(".") for s in DOCUMENT_SUFFIXES
 ZONES = ["Europe/Zurich", "UTC", "Europe/Berlin", "Europe/London", "America/New_York", "Asia/Singapore"]
 STATUS_LABELS = {OK: "Kriterien erfüllt", EXCEPTION: "Ausnahme", OPEN: "Offen", OUTSIDE: "Ausserhalb Scope"}
 
-st.set_page_config(page_title="ITGC Evidence Agent 3.0", page_icon="🔎", layout="wide")
+st.set_page_config(page_title="ITGC Evidence Agent 3.0", page_icon=str(Path(__file__).parent / "assets" / "icon.png"), layout="wide")
 ss = st.session_state
 ss.setdefault("analysis", {})
 ss.setdefault("spec_version", 0)
@@ -643,6 +644,7 @@ if not ready:
 records, roster = split(imports)
 pop_records = population(imports)
 files_by_name = dict(customer_files)
+context_names = [n for n, _ in context_files] + [r["file"] for r in receipts if r.get("role") == "context"]
 
 
 def kv(rows):
@@ -651,7 +653,7 @@ def kv(rows):
 
 
 with example_box.container(border=True):
-    st.markdown("#### Beispiel zur Bestätigung: Stichprobe ↔ Population ↔ Nachweis")
+    st.markdown("#### Beispiel zur Bestätigung: Stichprobe ↔ Nachweis ↔ Weitere Unterlagen")
     st.caption("Die Logik dieses einen Beispiels (Zuordnung, Erkennung, Verknüpfung) wird identisch auf alle "
                f"{len(samples)} Stichprobenpositionen angewendet. Bestätigung genügt einmal.")
     proposed = pick_example(control, samples, records, pop_records)
@@ -669,30 +671,66 @@ with example_box.container(border=True):
         st.caption(sample["sample_ref"])
         kv([[k, sample[k]] for k in ["sample_id", "user_id", "system", "reference_id", "event_at"]])
     with x2:
-        st.markdown("**② Population (Kunde)**")
-        if pop_records is None:
-            st.info("Keine Population hochgeladen (optional).")
-        elif pop_row:
-            st.caption(pop_row["_source"]["name"] + " / " + pop_row["_source"]["locator"])
-            kv([[k, text_value(v)] for k, v in pop_row.items() if not k.startswith("_") and text_value(v)])
-        else:
-            st.warning("Population: " + population_note(pop_link))
-    with x3:
-        st.markdown("**③ Nachweis (Kunde)**")
+        st.markdown("**② Nachweis (Kunde)**")
         if ev_row:
             st.caption(ev_row["_source"]["name"] + " / " + ev_row["_source"]["locator"])
-            kv([[k, text_value(v) if v is not None else ("⚠ " + ev_row["_errors"][k] if k in ev_row["_errors"] else "")]
+            alias = ev_row.get("_alias") or {}
+            kv([[k, (text_value(v) + (f" ({alias[k]})" if k in alias else "")) if v is not None else ("⚠ " + ev_row["_errors"][k] if k in ev_row["_errors"] else "")]
                 for k, v in ev_row.items() if not k.startswith("_") and (v is not None or k in ev_row["_errors"])])
         else:
             st.warning(link_summary(ev_link) + ". Bitte ein anderes Beispiel wählen.")
+    with x3:
+        st.markdown("**③ Weitere Unterlagen**")
+        shown = False
+        for rule in [r for r in control.rules if r["op"] == "authorized_at"]:
+            shown = True
+            if roster is None:
+                st.warning("Berechtigungsliste: nicht hochgeladen.")
+                continue
+            if not ev_row:
+                continue
+            check = evaluate_authorization(rule, control, sample, ev_row, roster)
+            person = text_value(check.get("left"))
+            keys_ = person_keys(rule["left"], sample, ev_row, control.id_case_sensitive)
+            rows_ = [r for r in roster if roster_keys(r, control.id_case_sensitive) & keys_]
+            if rows_:
+                st.caption(f"Berechtigungsliste · {person} · {rows_[0]['_source']['name']}")
+                st.dataframe(pd.DataFrame([{"Rolle": text_value(r.get("role")),
+                                            "gültig ab": local_time(r["valid_from"], control.timezone)[:10] if r.get("valid_from") else "",
+                                            "gültig bis": local_time(r["valid_to"], control.timezone)[:10] if r.get("valid_to") else "offen"}
+                                           for r in rows_]), hide_index=True, width="stretch")
+                at = local_time(check["right"], control.timezone)[:16] if check.get("right") else "–"
+                if check["status"] == OK:
+                    st.success(f"Am {at} berechtigt ({rule['label']}).")
+                elif check["status"] == EXCEPTION:
+                    st.error(check.get("short") or f"Am {at} nicht berechtigt.")
+                else:
+                    st.warning(check.get("reason") or "Berechtigung unklar.")
+            else:
+                st.warning(f"Berechtigungsliste: {person or 'Person'} nicht gefunden.")
+        if pop_records is not None:
+            shown = True
+            if pop_row:
+                st.caption("Population · " + pop_row["_source"]["name"] + " / " + pop_row["_source"]["locator"])
+                kv([[k, text_value(v)] for k, v in pop_row.items() if not k.startswith("_") and text_value(v)])
+            else:
+                st.warning("Population: " + population_note(pop_link))
+        if context_names:
+            shown = True
+            st.caption("Als Kontext berücksichtigt: " + ", ".join(context_names))
+        if not shown:
+            st.info("Keine weiteren Unterlagen hochgeladen.")
     keyrows = []
     for k in control.match_fields:
         a = text_value(sample.get(k))
         b = text_value(pop_row.get(k)) if pop_row else ""
         c_ = text_value(ev_row.get(k)) if ev_row else ""
         same = lambda u, w: identity(u, control.id_case_sensitive) == identity(w, control.id_case_sensitive)
-        keyrows.append({"Schlüssel": k, "① Stichprobe": a, "② Population": b or "–", "③ Nachweis": c_ or "–",
-                        "Übereinstimmung": "✓" if c_ and same(a, c_) and (pop_records is None or (b and same(a, b))) else "✗"})
+        keyrow = {"Schlüssel": k, "① Stichprobe": a, "② Nachweis": c_ or "–"}
+        if pop_records is not None:
+            keyrow["③ Population"] = b or "–"
+        keyrow["Übereinstimmung"] = "✓" if c_ and same(a, c_) and (pop_records is None or (b and same(a, b))) else "✗"
+        keyrows.append(keyrow)
     st.markdown("**Verknüpfung über die Schlüssel**")
     st.dataframe(keyrows, hide_index=True, width="stretch")
     if ev_row and ev_row["_source"]["name"] in files_by_name and ("." + suffix(ev_row["_source"]["name"]) in IMAGE_SUFFIXES or suffix(ev_row["_source"]["name"]) == "pdf"):
@@ -700,7 +738,7 @@ with example_box.container(border=True):
         st.image(cached_preview(name_, files_by_name[name_], 1), caption=f"Original des Nachweises: {name_}", width=760)
     example_ok = bool(ev_row) and confirm_gate(
         "example_ok_" + sha(json.dumps([control.digest(), sha(sample_raw), receipts], sort_keys=True, default=str).encode())[:16],
-        f"Am Beispiel {example_id} geprüft: Stichprobe, Population und Nachweis sind korrekt verknüpft und die erkannten Werte stimmen "
+        f"Am Beispiel {example_id} geprüft: Stichprobe, Nachweis und weitere Unterlagen sind korrekt verknüpft und die erkannten Werte stimmen "
         "mit dem Original überein. Gleiche Logik für alle Nachweise übernehmen.",
         "Beispiel bestätigen")
 

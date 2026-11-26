@@ -51,7 +51,11 @@ _ID_LAST = re.compile(rf"^(?P<name>[^()\[\]]+?)\s*[\(\[]\s*({_ID_TOKEN})\s*[\)\]
 
 
 def id_value(value):
-    """Identifier without an attached display name, e.g. «SEN02 (Beat Beispiel)» → «SEN02».
+    return split_id(value)[0]
+
+
+def split_id(value):
+    """Identifier and attached display name, e.g. «SEN02 (Beat Beispiel)» → («SEN02», «Beat Beispiel»).
 
     Only the two explicit patterns «ID (Name)» and «Name (ID)» (also with [ ], « - » or «, ») are split, and
     only when the ID part contains a digit and the name part contains none. Everything else stays unchanged;
@@ -63,13 +67,13 @@ def id_value(value):
         token = match.group(1)
         name = next(g for g in (match.group("a"), match.group("b"), match.group("c"), match.group("d")) if g is not None)
         if _id_pair(token, name):
-            return token
+            return token, name.strip()
     match = _ID_LAST.match(text)
     if match:
         token, name = match.group(2), match.group("name")
         if _id_pair(token, name):
-            return token
-    return text
+            return token, name.strip()
+    return text, None
 
 
 def _id_pair(token, name):
@@ -469,7 +473,10 @@ def normalize_table(table, fields, mapping, options):
                             raise ValueError(f"Statuswert «{raw}» nicht einer erlaubten Kategorie zugeordnet.")
                         row[field] = translated
                 elif spec["type"] == "id":
-                    row[field] = id_value(value)
+                    row[field], alias = split_id(value)
+                    if alias:
+                        # The display name is kept as a second key (e.g. for lists kept by name).
+                        row.setdefault("_alias", {})[field] = alias
                 else:
                     row[field] = text_value(value)
             except (ValueError, TypeError, InvalidOperation, OverflowError) as exc:

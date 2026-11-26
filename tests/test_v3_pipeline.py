@@ -294,3 +294,13 @@ def test_id_values_drop_attached_display_names():
     assert id_value("Beat Beispiel") == "Beat Beispiel"
     assert id_value("SEN02 (SEN03)") == "SEN02 (SEN03)"
     assert id_value("CHG-260210 (Release 2)") == "CHG-260210 (Release 2)"
+
+
+def test_person_keys_use_identifier_and_attached_name_exactly():
+    from audit_agent.flexible import person_keys, roster_keys
+    record = {"approver": "SEN02", "_alias": {"approver": "Beat Beispiel"}}
+    keys = person_keys("evidence.approver", {}, record)
+    assert keys == {"sen02", "beat beispiel"}
+    assert roster_keys({"person_id": "Beat Beispiel"}) & keys          # list kept by name
+    assert roster_keys({"person_id": "b.b@x.ch", "person_name": "Beat Beispiel"}) & keys  # e-mail + name
+    assert not roster_keys({"person_id": "Beat Beispieler"}) & keys    # no partial matching
