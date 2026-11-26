@@ -49,7 +49,7 @@ def confirm_gate(key, text, button_label, hint=""):
             st.rerun()
         return True
     with st.container(border=True):
-        st.warning("🟠 **Bestätigung erforderlich**  \n" + text + (f"  \n_{hint}_" if hint else ""))
+        st.warning("**Bestätigung erforderlich**  \n" + text + (f"  \n_{hint}_" if hint else ""))
         if st.button("✔ " + button_label, type="primary", key=key + "_btn"):
             ss[key] = True
             st.rerun()
@@ -138,12 +138,7 @@ st.caption("Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, li
 st.subheader("1 · Kontrolle beschreiben")
 description = st.text_area("Kontrollbeschreibung und Prüfanforderungen (natürliche Sprache)", key="description",
                            height=110, placeholder=EXAMPLE)
-c1, c2 = st.columns([1, 3])
-with c1:
-    propose_clicked = st.button("Prüfkriterien vorschlagen", type="primary", disabled=not (description.strip() and llm))
-with c2:
-    if not llm:
-        st.caption("Für den Vorschlag den Gemini-API-Schlüssel in der Seitenleiste erfassen.")
+propose_clicked = st.button("Prüfkriterien vorschlagen", type="primary", disabled=not (description.strip() and llm))
 if propose_clicked:
     with st.spinner("KI leitet Prüfkriterien aus der Beschreibung ab …"):
         try:
@@ -155,7 +150,7 @@ if propose_clicked:
 
 spec = ss.get("spec")
 if not spec:
-    st.info("Beschreibe die Kontrolle und lass dir Prüfkriterien vorschlagen. Es wird keine JSON-Datei benötigt.")
+    st.info("Beschreibe die Kontrolle und lass dir Prüfkriterien vorschlagen.")
     st.stop()
 if ss.get("spec_for") != sha(description.strip().encode()):
     st.warning("Die Beschreibung wurde nach dem Vorschlag geändert. Kriterien neu vorschlagen lassen.")
