@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -16,7 +17,8 @@ from audit_agent.agent import run_adk
 from audit_agent.connection import describe_api_error
 from audit_agent.core import EXCEPTION, IMAGE_SUFFIXES, MAX_FILES, OK, OPEN, OUTSIDE, ingest, stamp
 from audit_agent.flexible import (OPS, OP_LABELS, ROLES, SAMPLE_TYPES, TYPES, FlexibleCase, control_from_spec,
-                                  Linker, link_preview, link_summary, load_fixed_samples, pick_example,
+                                  ANY_SYSTEM, SAMPLE_FIELDS, Linker, link_preview, link_summary, load_samples, pick_example,
+                                  propose_sample_mapping, sample_table,
                                   evaluate_authorization, local_time, overview, person_keys, population_note,
                                   roster_keys, rule_text)
 from audit_agent.flexible_report import export_zip
@@ -139,11 +141,23 @@ st.caption("Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, li
 st.subheader("1 · Kontrolle beschreiben")
 description = st.text_area("Kontrollbeschreibung und Prüfanforderungen (natürliche Sprache)", key="description",
                            height=110, placeholder=EXAMPLE)
+reference_uploads = st.file_uploader("Richtlinie oder Standard zur Kontrolle (optional, z.B. Fristen je Priorität)",
+                                     type=["pdf", "txt", "md", "docx"], accept_multiple_files=True, key="reference_docs")
+reference = ""
+for ref_file in reference_uploads or []:
+    try:
+        lines = [t for _, t in document_text(ref_file.name, ref_file.getvalue())]
+    except Exception:
+        lines = []
+    if lines:
+        reference += f"\n--- {ref_file.name} ---\n" + "\n".join(lines)
+    else:
+        st.warning(f"{ref_file.name}: kein lesbarer Text (Scan?). Inhalt bitte in die Beschreibung übernehmen.")
 propose_clicked = st.button("Prüfkriterien vorschlagen", type="primary", disabled=not (description.strip() and llm))
 if propose_clicked:
     with st.spinner("KI leitet Prüfkriterien aus der Beschreibung ab …"):
         try:
-            ss["spec"] = propose_control(llm, description)
+            ss["spec"] = propose_control(llm, description, reference=reference)
             ss["spec_for"] = sha(description.strip().encode())
             ss["spec_version"] += 1
         except Exception as exc:
@@ -169,7 +183,7 @@ if spec.get("assumptions"):
             if st.button("Vorschlag überarbeiten", key="rework_assumptions", disabled=not (fb.strip() and llm)):
                 with st.spinner("KI überarbeitet den Vorschlag …"):
                     try:
-                        ss["spec"] = propose_control(llm, description, fb, spec)
+                        ss["spec"] = propose_control(llm, description, fb, spec, reference=reference)
                         ss["spec_version"] += 1
                         st.rerun()
                     except Exception as exc:
@@ -179,6 +193,30 @@ if spec.get("assumptions"):
 field_names = [f for f in spec.get("fields", {})]
 refs = [""] + [f"evidence.{f}" for f in ["user_id", "system", "reference_id", *[f for f in field_names if f not in {"user_id", "system", "reference_id"}]]] + [f"sample.{f}" for f in SAMPLE_TYPES]
 
+UNITS = {"hours": "h", "days": "T", "workdays": "AT"}
+
+
+def format_deadlines(deadlines):
+    if not isinstance(deadlines, dict):
+        return ""
+    return "; ".join(f"{k}: {n:g} {UNITS.get(u, u)}" for k, d in deadlines.items() if isinstance(d, dict) for u, n in d.items())
+
+
+def parse_deadlines(text):
+    """«P1: 4 h; P3: 3 AT» → {"P1": {"hours": 4}, "P3": {"workdays": 3}}. Unreadable entries are kept as invalid values."""
+    result = {}
+    for part in str(text).split(";"):
+        m = re.match(r"\s*([^:]+?)\s*:\s*([\d.,]+)\s*(h|std|stunden|t|tage|kt|at|arbeitstage)?\s*$", part, re.I)
+        if not m:
+            if part.strip():
+                result[part.strip()] = {"unklar": part.strip()}
+            continue
+        unit = {"h": "hours", "std": "hours", "stunden": "hours", "t": "days", "tage": "days", "kt": "days",
+                "at": "workdays", "arbeitstage": "workdays"}.get((m.group(3) or "h").lower())
+        result[m.group(1)] = {unit: float(m.group(2).replace(",", "."))}
+    return result
+
+
 st.markdown("**Vorgeschlagene Prüfkriterien** – aktivieren, korrigieren oder ergänzen")
 rule_rows = []
 for r in spec.get("rules", []):
@@ -187,9 +225,10 @@ for r in spec.get("rules", []):
                       "op": r.get("op", ""), "Feld": r.get("left", ""), "Vergleichsfeld": r.get("right", ""),
                       "Konstante": json.dumps(value, ensure_ascii=False) if value != "" else "",
                       "Zeitpunkt": r.get("at", ""), "Rollen": ", ".join(r.get("roles", [])),
-                      "Max. Stunden": r.get("max"), "Herleitung": r.get("source_text", "")})
+                      "Max. Stunden": r.get("max"), "Kategorie": r.get("by", ""),
+                      "Fristen": format_deadlines(r.get("deadlines")), "Herleitung": r.get("source_text", "")})
 rules_df = st.data_editor(
-    pd.DataFrame(rule_rows, columns=["aktiv", "id", "Prüfkriterium", "op", "Feld", "Vergleichsfeld", "Konstante", "Zeitpunkt", "Rollen", "Max. Stunden", "Herleitung"]),
+    pd.DataFrame(rule_rows, columns=["aktiv", "id", "Prüfkriterium", "op", "Feld", "Vergleichsfeld", "Konstante", "Zeitpunkt", "Rollen", "Max. Stunden", "Kategorie", "Fristen", "Herleitung"]),
     key=f"rules_{v}", num_rows="dynamic", hide_index=True, width="stretch",
     column_config={
         "aktiv": st.column_config.CheckboxColumn(default=True),
@@ -198,6 +237,8 @@ rules_df = st.data_editor(
         "Zeitpunkt": st.column_config.SelectboxColumn(options=refs, help="Nur für authorized_at"),
         "Konstante": st.column_config.TextColumn(help="JSON-Wert, z.B. true, \"disabled\" oder [\"A\",\"B\"]"),
         "Rollen": st.column_config.TextColumn(help="Nur für authorized_at; kommagetrennte Rollenbegriffe"),
+        "Kategorie": st.column_config.SelectboxColumn(options=refs, help="Nur für within_deadline: Feld mit der Kategorie, z.B. Priorität"),
+        "Fristen": st.column_config.TextColumn(help="Nur für within_deadline, z.B. P1: 4 h; P2: 24 h; P3: 3 AT; P4: 5 AT (h = Stunden, T = Kalendertage, AT = Arbeitstage)"),
         "Herleitung": st.column_config.TextColumn(disabled=True)})
 
 with st.expander("Internes Prüfschema (Zielfelder für Kundennachweise) und Zuordnungsschlüssel"):
@@ -231,7 +272,7 @@ with st.expander("Vorschlag in Worten korrigieren"):
     if st.button("Vorschlag überarbeiten", disabled=not (feedback.strip() and llm)):
         with st.spinner("KI überarbeitet den Vorschlag …"):
             try:
-                ss["spec"] = propose_control(llm, description, feedback, spec)
+                ss["spec"] = propose_control(llm, description, feedback, spec, reference=reference)
                 ss["spec_for"] = sha(description.strip().encode())
                 ss["spec_version"] += 1
                 st.rerun()
@@ -261,6 +302,10 @@ def edited_spec():
             rule["roles"] = [x.strip() for x in str(row["Rollen"]).split(",") if x.strip()]
         if row.get("Max. Stunden") not in ("", None):
             rule["max"] = float(row["Max. Stunden"])
+        if row.get("Kategorie"):
+            rule["by"] = row["Kategorie"]
+        if str(row.get("Fristen", "")).strip():
+            rule["deadlines"] = parse_deadlines(row["Fristen"])
         if row.get("Herleitung"):
             rule["source_text"] = row["Herleitung"]
         original = next((r for r in spec.get("rules", []) if r.get("id") == rule["id"]), {})
@@ -306,7 +351,7 @@ criteria_ok = confirm_gate("criteria_ok_" + control.digest()[:16], "Ich habe die
 st.subheader("2 · Stichprobe und Nachweise hochladen")
 u1, u2 = st.columns(2)
 with u1:
-    sample_upload = st.file_uploader("Interne Stichprobe (CSV oder Excel, festes Format)", type=["csv", "xlsx"], key="samples")
+    sample_upload = st.file_uploader("Interne Stichprobe (CSV oder Excel)", type=["csv", "xlsx"], key="samples")
 with u2:
     customer_uploads = st.file_uploader("Kundennachweise (Excel, CSV, PDF, Screenshots, Text)",
                                         type=FILE_TYPES, accept_multiple_files=True, key="customers")
@@ -330,12 +375,39 @@ if len(customer_files) + len(context_files) > MAX_FILES:
     st.stop()
 try:
     sample_raw = sample_upload.getvalue()
-    samples = load_fixed_samples(sample_raw, control, sample_upload.name)
+    stable = sample_table(sample_raw, sample_upload.name)
+except (ValueError, TypeError, KeyError) as exc:
+    st.error("Stichprobe nicht lesbar: " + str(exc))
+    st.stop()
+sproposal = propose_sample_mapping(stable)
+skey = sha(sample_raw)[:10]
+needed = [k for k in control.match_fields if k != "system"]
+with st.expander("Stichprobe: Spaltenzuordnung (automatisch erkannt, bei Bedarf anpassen)",
+                 expanded=any(not sproposal.get(k) for k in needed)):
+    options = [""] + list(stable.columns)
+    show = lambda c: f"{stable.columns[c]}" if c else "– keine Spalte –"
+    smap = {}
+    for col_, (field, fspec) in zip(st.columns(len(SAMPLE_FIELDS)), SAMPLE_FIELDS.items()):
+        hint = {"sample_id": "leer = S01, S02 … nach Reihenfolge", "system": "leer = System nicht abgleichen",
+                "user_id": "optional", "event_at": "optional"}.get(field, "Zuordnungsschlüssel")
+        smap[field] = col_.selectbox(fspec["label"], options, index=options.index(sproposal.get(field) or ""),
+                                     format_func=show, key=f"smap_{field}_{skey}", help=hint)
+    system_constant = ""
+    if not smap["system"]:
+        system_constant = st.text_input("System für alle Positionen (optional; leer = Nachweise nur über "
+                                        + ", ".join(SAMPLE_FIELDS[k]["label"] for k in needed) + " zuordnen)",
+                                        key=f"ssystem_{skey}")
+try:
+    samples = load_samples(stable, control, smap, system_constant)
 except (ValueError, TypeError, KeyError) as exc:
     st.error("Stichprobe prüfen: " + str(exc))
     st.stop()
-with st.expander(f"Interne Stichprobe · {len(samples)} Positionen (UTC)"):
-    st.dataframe([{k: s[k] for k in ["sample_id", "user_id", "system", "event_at", "reference_id"]} for s in samples], hide_index=True, width="stretch")
+sample_raw = sample_raw + json.dumps([smap, system_constant]).encode()
+with st.expander(f"Interne Stichprobe · {len(samples)} Positionen"):
+    st.dataframe([{"Sample": s_["sample_id"], "Vorgangs-ID": s_["reference_id"], "Benutzer": s_["user_id"],
+                   "System": "– (nicht abgeglichen)" if s_["system"] == ANY_SYSTEM else s_["system"],
+                   "Zeitpunkt": local_time(s_["event_at"], control.timezone) if s_["event_at"] else "", **s_["_extra"]}
+                  for s_ in samples], hide_index=True, width="stretch")
 
 # ------------------------------------------------------------------ 3. recognition & mapping
 st.subheader("3 · Nachweise erkennen und dem Prüfschema zuordnen")
@@ -652,6 +724,27 @@ def kv(rows):
     st.dataframe(pd.DataFrame(rows, columns=["Feld", "Wert"]), hide_index=True, width="stretch")
 
 
+def merge_rows(rows, control):
+    """All evidence rows of one sample combined for display (e.g. job screenshot + ticket screenshot)."""
+    if not rows:
+        return None
+    merged = {"_source": rows[0]["_source"], "_sources": [r["_source"] for r in rows], "_errors": {}, "_precision": {},
+              "_alias": {}, "_conflicts": []}
+    for r in rows:
+        for k, v in r.items():
+            if k.startswith("_"):
+                continue
+            if v is not None and merged.get(k) is not None and identity(merged[k], control.id_case_sensitive) != identity(v, control.id_case_sensitive):
+                merged["_conflicts"].append(k)
+            if v is not None or k not in merged:
+                merged[k] = v if v is not None else merged.get(k)
+                if k in r.get("_precision", {}):
+                    merged["_precision"][k] = r["_precision"][k]
+        merged["_errors"].update(r.get("_errors", {}))
+        merged["_alias"].update(r.get("_alias") or {})
+    return merged
+
+
 with example_box.container(border=True):
     st.markdown("#### Beispiel zur Bestätigung: Stichprobe ↔ Nachweis ↔ Weitere Unterlagen")
     st.caption("Die Logik dieses einen Beispiels (Zuordnung, Erkennung, Verknüpfung) wird identisch auf alle "
@@ -663,17 +756,20 @@ with example_box.container(border=True):
     sample = next(s for s in samples if s["sample_id"] == example_id)
     ev_link = Linker(control, records).link(sample)
     pop_link = Linker(control, pop_records).link(sample) if pop_records is not None else None
-    ev_row = ev_link["matches"][0] if len(ev_link["matches"]) == 1 else None
+    ev_row = merge_rows(ev_link["matches"], control)
     pop_row = pop_link["matches"][0] if pop_link and len(pop_link["matches"]) == 1 else None
     x1, x2, x3 = st.columns(3)
     with x1:
         st.markdown("**① Stichprobe (intern)**")
         st.caption(sample["sample_ref"])
-        kv([[k, sample[k]] for k in ["sample_id", "user_id", "system", "reference_id", "event_at"]])
+        kv([[SAMPLE_FIELDS[k]["label"], sample[k]] for k in ["sample_id", "reference_id", "user_id", "system", "event_at"]
+            if sample.get(k) and sample[k] != ANY_SYSTEM] + [[k, v] for k, v in sample.get("_extra", {}).items()])
     with x2:
         st.markdown("**② Nachweis (Kunde)**")
         if ev_row:
-            st.caption(ev_row["_source"]["name"] + " / " + ev_row["_source"]["locator"])
+            st.caption("; ".join(src["name"] + " / " + src["locator"] for src in ev_row["_sources"]))
+            if ev_row["_conflicts"]:
+                st.warning("Widersprüchliche Angaben in: " + ", ".join(ev_row["_conflicts"]))
             alias = ev_row.get("_alias") or {}
             kv([[k, (text_value(v) + (f" ({alias[k]})" if k in alias else "")) if v is not None else ("⚠ " + ev_row["_errors"][k] if k in ev_row["_errors"] else "")]
                 for k, v in ev_row.items() if not k.startswith("_") and (v is not None or k in ev_row["_errors"])])
@@ -721,7 +817,7 @@ with example_box.container(border=True):
         if not shown:
             st.info("Keine weiteren Unterlagen hochgeladen.")
     keyrows = []
-    for k in control.match_fields:
+    for k in [k for k in control.match_fields if not (k == "system" and sample.get("system") == ANY_SYSTEM)]:
         a = text_value(sample.get(k))
         b = text_value(pop_row.get(k)) if pop_row else ""
         c_ = text_value(ev_row.get(k)) if ev_row else ""
@@ -733,8 +829,9 @@ with example_box.container(border=True):
         keyrows.append(keyrow)
     st.markdown("**Verknüpfung über die Schlüssel**")
     st.dataframe(keyrows, hide_index=True, width="stretch")
-    if ev_row and ev_row["_source"]["name"] in files_by_name and ("." + suffix(ev_row["_source"]["name"]) in IMAGE_SUFFIXES or suffix(ev_row["_source"]["name"]) == "pdf"):
-        name_ = ev_row["_source"]["name"]
+    originals = [src["name"] for src in (ev_row or {}).get("_sources", [])
+                 if src["name"] in files_by_name and ("." + suffix(src["name"]) in IMAGE_SUFFIXES or suffix(src["name"]) == "pdf")]
+    for name_ in list(dict.fromkeys(originals))[:3]:
         st.image(cached_preview(name_, files_by_name[name_], 1), caption=f"Original des Nachweises: {name_}", width=760)
     example_ok = bool(ev_row) and confirm_gate(
         "example_ok_" + sha(json.dumps([control.digest(), sha(sample_raw), receipts], sort_keys=True, default=str).encode())[:16],
@@ -745,7 +842,7 @@ with example_box.container(border=True):
 # ------------------------------------------------------------------ 4. linking & start
 st.subheader("4 · Übersicht der Verknüpfung und Prüfung starten")
 preview, unlinked = link_preview(control, samples, records, pop_records)
-counts = Counter("ok" if p["Treffer"] == 1 and p["Hinweis"] == "Genau ein Treffer" else "none" if not p["Treffer"] else "check" for p in preview)
+counts = Counter("ok" if p["Hinweis"] == "Genau ein Treffer" or p["Hinweis"].endswith("verschiedenen Dateien (zusammengeführt)") else "none" if not p["Treffer"] else "check" for p in preview)
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Eindeutig verknüpft", counts["ok"])
 m2.metric("Mehrere / zu klären", counts["check"])

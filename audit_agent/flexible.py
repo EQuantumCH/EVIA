@@ -18,21 +18,31 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from .core import AuditCase, csv_rows, parse_time, OK, OPEN, EXCEPTION, OUTSIDE
-from .importer import identity, read_table, text_value
+from .importer import identity, parse_datetime, read_table, suggest_columns, suggest_header_row, text_value
 
 SAMPLE_COLUMNS = ["sample_id", "user_id", "system", "event_at", "reference_id"]
 SAMPLE_TYPES = {"sample_id": "id", "user_id": "id", "system": "id", "event_at": "datetime", "reference_id": "id"}
 TYPES = {"id", "text", "datetime", "number", "boolean", "enum"}
 OPS = {"exists", "equals", "not_equals", "in", "not_in", "before", "on_or_before", "after", "on_or_after",
-       "within_hours", "gte", "lte", "gt", "lt", "authorized_at"}
+       "within_hours", "gte", "lte", "gt", "lt", "authorized_at", "within_deadline"}
 OP_LABELS = {
     "exists": "Wert vorhanden", "equals": "gleich", "not_equals": "ungleich", "in": "in Liste", "not_in": "nicht in Liste",
     "before": "vor", "on_or_before": "vor oder gleich", "after": "nach", "on_or_after": "nach oder gleich",
     "within_hours": "innerhalb Stunden", "gte": "≥", "lte": "≤", "gt": ">", "lt": "<",
     "authorized_at": "zum Zeitpunkt berechtigt (Berechtigungsliste)",
+    "within_deadline": "innerhalb Frist je Kategorie (Stunden oder Arbeitstage)",
 }
 RULE_KEYS = {"id", "label", "op", "left", "right", "value", "min", "max", "missing", "granularity", "on_failure",
-             "defer_failure_until", "at", "roles", "source_text"}
+             "defer_failure_until", "at", "roles", "source_text", "by", "deadlines"}
+ANY_SYSTEM = "*"
+# Internal sample fields; customer column names are mapped onto them (aliases are only suggestions).
+SAMPLE_FIELDS = {
+    "sample_id": {"type": "id", "label": "Sample-Nr.", "aliases": ["Sample", "Sample ID", "Sample-Nr", "Stichprobe", "Stichproben-Nr", "Nr", "Lfd Nr", "Position", "#"]},
+    "reference_id": {"type": "id", "label": "Vorgangs-ID", "aliases": ["Request ID", "Request", "Ticket", "Ticket-Nr", "Change", "Change ID", "Change-Nr", "Change Nummer", "Vorgang", "Vorgangs-ID", "Referenz", "Reference", "Transaction ID", "Job ID", "Auftrag", "Beleg", "Incident", "CR", "RFC"]},
+    "user_id": {"type": "id", "label": "Benutzer / Person", "aliases": ["User", "User ID", "Benutzer", "Benutzer-ID", "Submitter", "Submitter Code", "Requested By", "Requestor", "Mitarbeiter", "Mitarbeiter-ID", "Employee", "Employee ID", "Entwickler", "Developer", "Owner", "Login", "Account"]},
+    "system": {"type": "id", "label": "System", "aliases": ["System", "Applikation", "Application", "Zielsystem", "Instanz", "Instance", "Mandant", "Plattform"]},
+    "event_at": {"type": "datetime", "label": "Ereigniszeitpunkt", "aliases": ["Datum", "Zeitpunkt", "Date", "Event", "Event Date", "Schedule Time", "Requested Start", "Ausführung", "Import", "Produktivsetzung", "Deployment", "Go-Live", "Austritt", "Eintritt", "Termination", "Created", "Erstellt"]},
+}
 BASE_FIELDS = {
     "user_id": {"type": "id", "label": "Benutzer-ID", "aliases": ["employee_id", "User ID", "Benutzer", "Benutzerkennung", "Login", "BNAME", "Account", "Antragsteller", "UserID", "Username"]},
     "system": {"type": "id", "label": "System", "aliases": ["Applikation", "Application", "Zielsystem", "Mandant", "System Name"]},
@@ -146,6 +156,20 @@ class FlexibleControl:
                 raise ValueError("authorized_at: roles als Liste von Rollenbegriffen angeben.")
             if "right" in r or "value" in r:
                 raise ValueError("authorized_at verwendet at und roles, nicht right/value.")
+        elif r["op"] == "within_deadline":
+            if left_type != "datetime" or self.ref_type(r.get("right")) != "datetime":
+                raise ValueError("within_deadline: left (Start) und right (Erledigung) müssen Zeitpunkte sein.")
+            self.ref_type(r.get("by"))
+            deadlines = r.get("deadlines")
+            if not isinstance(deadlines, dict) or not deadlines:
+                raise ValueError("within_deadline: deadlines je Kategorie angeben, z.B. {\"P1\": {\"hours\": 4}}.")
+            for key, d in deadlines.items():
+                if not isinstance(key, str) or not key.strip() or not isinstance(d, dict) or len(d) != 1 or \
+                        next(iter(d)) not in {"hours", "days", "workdays"} or type(next(iter(d.values()))) not in {int, float} or \
+                        not 0 < next(iter(d.values())) <= 100000:
+                    raise ValueError(f"within_deadline: Frist für {key} als hours, days oder workdays angeben.")
+            if "value" in r:
+                raise ValueError("within_deadline verwendet right, by und deadlines, nicht value.")
         elif r["op"] != "exists":
             if ("right" in r) == ("value" in r):
                 raise ValueError(f"Regel {r['id']}: entweder Vergleichsfeld oder Konstante angeben.")
@@ -294,7 +318,10 @@ def rule_text(rule, control=None):
         roles = ", ".join(rule.get("roles", [])) or "beliebige Rolle"
         return f"{label(rule['left'])} war am {label(rule['at'])} laut Berechtigungsliste gültig berechtigt (Rolle enthält: {roles})"
     if op == "exists":
-        return f"{label(rule['left'])} ist vorhanden"
+        return f"{label(rule['left'])} ist vorhanden" + (" (fehlt = Ausnahme)" if rule.get("missing") == "fail" else "")
+    if op == "within_deadline":
+        parts = ", ".join(f"{k}: {deadline_text(d)}" for k, d in rule.get("deadlines", {}).items())
+        return f"{label(rule['right'])} innerhalb der Frist ab {label(rule['left'])}, je nach {label(rule['by'])} ({parts})"
     other = label(rule["right"]) if "right" in rule else json.dumps(rule.get("value"), ensure_ascii=False)
     text = f"{label(rule['left'])} {OP_LABELS[op]} {other}"
     if op == "within_hours":
@@ -302,37 +329,71 @@ def rule_text(rule, control=None):
     return text
 
 
-def load_fixed_samples(raw, control, name="samples.csv"):
-    """Fixed internal sample format (CSV or Excel, first row = header)."""
-    if name.lower().endswith((".xlsx", ".xlsm")):
-        table = read_table(name, raw, None, 1)
-        headers = {col: text_value(h).strip() for col, h in table.columns.items()}
-        rows = [(i, {headers[c]: text_value(r.get(c)) for c in headers}) for i, r in enumerate(table.rows, 1)]
-    else:
-        rows = csv_rows(raw)
+def sample_table(raw, name="samples.csv"):
+    """Read the internal sample with any column names; the header row is detected automatically."""
+    header = suggest_header_row(name, raw, SAMPLE_FIELDS)
+    return read_table(name, raw, None, header)
+
+
+def propose_sample_mapping(table):
+    """Alias-based proposal internal field → column letter ("" = no column). The user confirms or corrects it."""
+    ranked = suggest_columns(table, SAMPLE_FIELDS)
+    candidates = sorted(((r["score"], f, r["column"]) for f, rs in ranked.items() for r in rs if r["score"] >= 65), reverse=True)
+    mapping, used = {f: "" for f in SAMPLE_FIELDS}, set()
+    for score, field, col in candidates:
+        if not mapping[field] and col not in used:
+            mapping[field], used = col, used | {col}
+    return mapping
+
+
+def load_samples(table, control, mapping, system_constant=""):
+    """Samples from any table. mapping: internal field → column letter or "".
+
+    Without a sample number the rows are numbered S01, S02, … in file order. Without a system column the
+    given constant is used; if that is empty too, the system is not used for linking (ANY_SYSTEM).
+    Unmapped columns stay visible as additional sample information.
+    """
+    unknown = [c for c in mapping.values() if c and c not in table.columns]
+    if unknown:
+        raise ValueError("Unbekannte Spalte in der Zuordnung: " + ", ".join(unknown))
+    keys = [k for k in control.match_fields if k != "system"]
+    missing = [SAMPLE_FIELDS[k]["label"] for k in keys if not mapping.get(k)]
+    if missing:
+        raise ValueError("Stichprobe: Spalte für " + ", ".join(missing) + " zuordnen (Zuordnungsschlüssel der Kontrolle).")
+    used = {c for c in mapping.values() if c}
     samples, seen = [], set()
-    for index, row in rows:
-        if set(SAMPLE_COLUMNS) <= row.keys():
-            values = {k: row[k] for k in SAMPLE_COLUMNS}
-            legacy = False
-        elif {"employee_id", "system", "termination_at"} <= row.keys():
-            values = {"sample_id": f"ALT-{index:04d}", "user_id": row["employee_id"], "system": row["system"],
-                      "event_at": row["termination_at"], "reference_id": ""}
-            legacy = True
-        else:
-            raise ValueError("Stichprobe benötigt die fünf festen Spalten: " + ", ".join(SAMPLE_COLUMNS))
-        if not values["sample_id"] or values["sample_id"] in seen:
-            raise ValueError("sample_id fehlt oder ist doppelt vorhanden.")
+    width = max(2, len(str(len(table.rows))))
+    for index, row in enumerate(table.rows, 1):
+        values = {}
+        for field in SAMPLE_FIELDS:
+            col = mapping.get(field)
+            values[field] = text_value(row.get(col)) if col else ""
+        if not values["sample_id"]:
+            if mapping.get("sample_id"):
+                raise ValueError(f"Zeile {row['_row']}: Sample-Nr. fehlt.")
+            values["sample_id"] = f"S{index:0{width}d}"
+        if values["sample_id"] in seen:
+            raise ValueError(f"Sample-Nr. {values['sample_id']} ist doppelt vorhanden.")
         seen.add(values["sample_id"])
-        if not values["event_at"] or any(not values[k] for k in control.match_fields):
-            raise ValueError(f"Sample {values['sample_id']}: Ereigniszeit oder Zuordnungsschlüssel ({', '.join(control.match_fields)}) fehlt.")
-        values["event_at"] = parse_time(values["event_at"]).isoformat()
+        if not values["system"]:
+            values["system"] = text_value(system_constant) or ANY_SYSTEM
+        if any(not values[k] for k in keys):
+            raise ValueError(f"Sample {values['sample_id']}: Zuordnungsschlüssel ({', '.join(keys)}) fehlt.")
+        raw_event = row.get(mapping["event_at"]) if mapping.get("event_at") else None
+        values["event_at"] = parse_datetime(raw_event, control.timezone, "DMY")[0] if text_value(raw_event) else None
         values.update(employee_id=values["user_id"], termination_at=values["event_at"],
-                      sample_ref=f"Interne Stichprobe / Datensatz {index}", _legacy=legacy)
+                      sample_ref=f"Interne Stichprobe / Zeile {row['_row']}", _legacy=False,
+                      _extra={table.columns[c]: text_value(row.get(c)) for c in table.columns if c not in used and text_value(row.get(c))})
         samples.append(values)
     if not samples:
         raise ValueError("Die Stichprobe ist leer.")
     return samples
+
+
+def load_fixed_samples(raw, control, name="samples.csv"):
+    """Compatibility: sample file with the internal column names."""
+    table = sample_table(raw, name)
+    return load_samples(table, control, propose_sample_mapping(table))
 
 
 def _resolve(ref, sample, record):
@@ -442,9 +503,92 @@ def evaluate_authorization(rule, control, sample, record, roster):
     return result
 
 
+def deadline_text(d):
+    unit, n = next(iter(d.items()))
+    n = int(n) if float(n).is_integer() else n
+    return {"hours": f"{n} Stunden", "days": f"{n} Kalendertage", "workdays": f"{n} Arbeitstage"}[unit]
+
+
+def add_deadline(start, d, zone):
+    """Due time: calendar hours/days, or working days (Mon–Fri, same local time; holidays not deducted)."""
+    unit, n = next(iter(d.items()))
+    if unit == "hours":
+        return start + timedelta(hours=n)
+    if unit == "days":
+        return start + timedelta(days=n)
+    local = start.astimezone(zone)
+    day, left = local, int(math.ceil(n))
+    while left:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            left -= 1
+    return day.astimezone(timezone.utc)
+
+
+def _category(value, deadlines):
+    """Exact category key, also «P3 - Medium» or «3 - Moderate» for key «P3»/«3»; nothing fuzzy beyond that."""
+    text = text_value(value).casefold().strip()
+    bare = lambda x: re.sub(r"^(p|prio|priority|priorität)\s*(?=\d)", "", x)
+    for key in deadlines:
+        k = key.casefold().strip()
+        for a, b in [(text, k), (bare(text), bare(k))]:
+            if a and b and (a == b or re.match(re.escape(b) + r"(?![0-9a-z])", a)):
+                return key
+    return None
+
+
+def evaluate_deadline(rule, control, sample, record, now=None):
+    result = {"rule_id": rule["id"], "label": rule["label"], "status": OPEN, "reason": "", "left": None, "right": None}
+    zone = ZoneInfo(control.timezone)
+    start, sp, serr, sknown = _resolve(rule["left"], sample, record)
+    end, ep, eerr, _ = _resolve(rule["right"], sample, record)
+    cat, _, cerr, _ = _resolve(rule["by"], sample, record)
+    result["left"], result["right"] = start, end
+    if serr or eerr or cerr:
+        result["reason"] = "Konvertierung unklar: " + (serr or eerr or cerr)
+        return result
+    if not text_value(start):
+        result["status"] = EXCEPTION if sknown and rule.get("missing") == "fail" else OPEN
+        result["reason"] = "Benötigter Wert fehlt oder wurde nicht zugeordnet."
+        return result
+    key = _category(cat, rule["deadlines"])
+    if not key:
+        result["reason"] = f"Frist für «{text_value(cat) or 'ohne Kategorie'}» nicht definiert. Kategorie klären."
+        result["short"] = f"{rule['label']}: Kategorie «{text_value(cat) or 'fehlt'}» ohne definierte Frist"
+        return result
+    d = rule["deadlines"][key]
+    due = add_deadline(parse_time(start), d, zone)
+    result["due"] = due.isoformat()
+    when = lambda v: local_time(v if isinstance(v, str) else v.isoformat(), control.timezone)
+    if text_value(end):
+        if ep == "date":
+            done = datetime.combine(parse_time(end).astimezone(zone).date(), time.max, tzinfo=zone).astimezone(timezone.utc)
+        else:
+            done = parse_time(end)
+        if done <= due:
+            result["status"], result["reason"] = OK, "Definierte Regel erfüllt."
+        elif ep == "date" and parse_time(end).astimezone(zone).date() == due.astimezone(zone).date():
+            result["reason"] = "Nur Datum vorhanden; am Fälligkeitstag erledigt, Uhrzeit fehlt."
+        else:
+            result["status"] = EXCEPTION
+            result["reason"] = "Frist überschritten."
+            result["short"] = f"{rule['label']}: {key} ({deadline_text(d)}) fällig {when(due)}, erledigt {when(end)}"
+        return result
+    now = now or datetime.now(timezone.utc)
+    if due < now:
+        result["status"] = EXCEPTION
+        result["reason"] = "Nicht erledigt und Frist abgelaufen."
+        result["short"] = f"{rule['label']}: nicht erledigt, {key}-Frist ({deadline_text(d)}) am {when(due)} abgelaufen"
+    else:
+        result["reason"] = "Noch nicht erledigt; Frist läuft noch."
+    return result
+
+
 def evaluate_rule(rule, control, sample, record, roster=None):
     if rule["op"] == "authorized_at":
         return evaluate_authorization(rule, control, sample, record, roster)
+    if rule["op"] == "within_deadline":
+        return evaluate_deadline(rule, control, sample, record)
     result = {"rule_id": rule["id"], "label": rule["label"], "status": OPEN, "reason": "", "left": None, "right": None}
     left, lp, error, known = _resolve(rule["left"], sample, record)
     result["left"] = left
@@ -558,7 +702,7 @@ class Linker:
         self.norm = lambda x: identity(x, control.id_case_sensitive)
         self.keys = control.match_fields
         self.full, self.partial = {}, []
-        self.by_nonsystem = {}
+        self.by_nonsystem, self.rest_index = {}, {}
         for row in records:
             values = tuple(self.norm(row.get(k)) for k in self.keys)
             if all(values):
@@ -567,10 +711,20 @@ class Linker:
                 self.by_nonsystem.setdefault(rest, []).append(row)
             elif any(values):
                 self.partial.append((values, row))
+            rest_values = tuple(v for k, v in zip(self.keys, values) if k != "system")
+            if rest_values and all(rest_values):
+                self.rest_index.setdefault(rest_values, []).append(row)
         self.used = set()
 
     def link(self, sample):
         values = tuple(self.norm(sample.get(k)) for k in self.keys)
+        if "system" in self.keys and sample.get("system") == ANY_SYSTEM:
+            # No system in the sample: link on the remaining keys only (system is not compared).
+            rest = tuple(v for k, v in zip(self.keys, values) if k != "system")
+            matches = [r for r in self.rest_index.get(rest, [])]
+            for r in matches:
+                self.used.add(id(r))
+            return {"matches": matches, "other_system": [], "partial": []}
         matches = self.full.get(values, [])
         rest = tuple(v for k, v in zip(self.keys, values) if k != "system")
         matched = {id(r) for r in matches}
@@ -589,7 +743,11 @@ def link_summary(link):
     if not link["matches"]:
         notes.append("Kein Nachweis mit exakt passendem Schlüssel")
     elif len(link["matches"]) > 1:
-        notes.append(f"{len(link['matches'])} Treffer (Duplikate/Teilnachweise werden zusammengeführt und auf Widersprüche geprüft)")
+        files = {r["_source"]["name"] for r in link["matches"]}
+        if len(files) == len(link["matches"]):
+            notes.append(f"{len(files)} Teilnachweise aus verschiedenen Dateien (zusammengeführt)")
+        else:
+            notes.append(f"{len(link['matches'])} Treffer (Duplikate/Teilnachweise werden zusammengeführt und auf Widersprüche geprüft)")
     if link["other_system"]:
         notes.append(f"{len(link['other_system'])} Treffer nur in anderem System")
     if link["partial"]:
@@ -632,10 +790,11 @@ def pick_example(control, samples, records, population=None):
     best, best_score = None, -1
     for s in samples:
         link = linker.link(s)
-        if len(link["matches"]) != 1:
+        rows = link["matches"]
+        if not rows or len({r["_source"]["name"] for r in rows}) != len(rows):
             continue
-        row = link["matches"][0]
-        score = 1 + (2 if row["_source"].get("kind") == "KI_ERKENNUNG" else 0) + (1 if not row["_errors"] else 0)
+        score = 1 + (2 if any(r["_source"].get("kind") == "KI_ERKENNUNG" for r in rows) else 0) + \
+            (1 if not any(r["_errors"] for r in rows) else 0) + (1 if len(rows) > 1 else 0)
         if pop and len(pop.link(s)["matches"]) == 1:
             score += 2
         if score > best_score:
@@ -689,8 +848,8 @@ class FlexibleCase(AuditCase):
                  "system": sample["system"], "reference_id": sample["reference_id"], "event_at": sample["event_at"],
                  "termination_at": sample["event_at"], "sample_ref": sample["sample_ref"], "status": OPEN,
                  "reason": "", "sources": [], "rule_results": [], "elapsed_hours": None, "link": ""}
-            in_system = not c.system or norm(sample["system"]) == norm(c.system)
-            in_period = not c.period_start or parse_time(c.period_start) <= parse_time(sample["event_at"]) <= parse_time(c.period_end)
+            in_system = not c.system or sample["system"] == ANY_SYSTEM or norm(sample["system"]) == norm(c.system)
+            in_period = not c.period_start or not sample["event_at"] or parse_time(c.period_start) <= parse_time(sample["event_at"]) <= parse_time(c.period_end)
             link = linker.link(sample)
             f["link"] = link_summary(link)
             if not in_system or not in_period:
@@ -865,6 +1024,8 @@ def short_rule(r, control):
         return f"{label}: {text_value(r.get('left'))} nicht in Berechtigungsliste"
     if "Berechtigung nicht eindeutig" in reason:
         return f"{label}: Berechtigung nicht eindeutig"
+    if status == EXCEPTION and ("Benötigter Wert fehlt" in reason or "Vergleichswert fehlt" in reason):
+        return f"{label}: fehlt im Nachweis"
     if "Person oder Zeitpunkt fehlt" in reason or "Benötigter Wert fehlt" in reason or "Vergleichswert fehlt" in reason:
         return f"{label}: Angabe fehlt im Nachweis"
     if "Nur Datum vorhanden" in reason:

@@ -7,6 +7,14 @@
   verarbeitet. Grenzen lösen eine sichtbare Fehlermeldung aus, nie eine stille Kürzung.
 - Neue Nachweisformate: PDF (Text und Scan), PNG/JPG, TXT/MD/DOCX, mit Vorschau und Fundstellen.
 - Neue Regel «zum Zeitpunkt berechtigt» gegen eine Berechtigungsliste.
+- Stichprobe mit beliebigen Spaltennamen und Reihenfolge: Der Agent erkennt Vorgangs-ID, Benutzer, System und
+  Zeitpunkt (Zuordnung unter «Stichprobe: Spaltenzuordnung» anpassbar). Ohne Sample-Nr. wird S01, S02 …
+  vergeben; ohne System-Spalte wird nur über die Vorgangs-ID zugeordnet. Übrige Spalten bleiben sichtbar.
+- Neue Regel «innerhalb Frist je Kategorie» (z.B. P1 4 h, P2 24 h, P3 3 Arbeitstage). Nicht gelöste
+  Tickets mit abgelaufener Frist sind Ausnahmen.
+- In Schritt 1 kann eine Richtlinie bzw. ein Standard (PDF/Text) hochgeladen werden; die KI übernimmt
+  Fristen und Vorgaben daraus in die Kriterien.
+- Bis 100 Dateien pro Lauf (vorher 30).
 - Upload: «Kundennachweise» nur für die Evidenzen (z.B. Screenshots, Exporte), «Weitere Unterlagen» für
   Population, Berechtigungsliste und Richtlinien. Intern werden beide Felder gleich behandelt; die Rolle
   jeder Datei erkennt der Agent selbst.
@@ -52,7 +60,8 @@ Variante B (Web-Upload): Im Branch `version2` die geänderten Dateien hochladen
 3. «Nachweise mit KI analysieren», Beispiel prüfen und «Beispiel bestätigen».
 4. Name erfassen, «Prüfung starten».
    Richtwert: 17 erfüllt, 3 Ausnahmen, 5 offen. SAP-Testfall (Ordner testfall-sap-changes, mit
-   Berechtigungsliste und Population): 5 erfüllt, 4 Ausnahmen, 1 offen. Abweichungen der KI (z.B. andere Zuordnung) in der
+   Berechtigungsliste und Population): 5 erfüllt, 4 Ausnahmen, 1 offen. Oracle-Testfall (Ordner
+   testfall-oracle-processing-errors, Incident Standard in Schritt 1): 13 erfüllt, 2 Ausnahmen (S01, S11). Abweichungen der KI (z.B. andere Zuordnung) in der
    Oberfläche korrigieren und für Folie 15 (Golden Set) dokumentieren.
 
 Hinweis: Nur synthetische Daten verwenden; Inhalte werden an Gemini gesendet.

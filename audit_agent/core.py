@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_BYTES = 20 * 1024 * 1024
-MAX_FILES = 30
+MAX_FILES = 100
 MAX_SEGMENTS = 20000
 MAX_TEXT = 2_000_000
 MAX_ROWS = 100_000
