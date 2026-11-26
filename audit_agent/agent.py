@@ -7,7 +7,7 @@ from .core import AuditCase
 from .tools import EvidenceTools
 from .connection import describe_api_error, http_options
 
-PROMPT_PATH = Path(__file__).with_name("instruction.txt")
+PROMPT_PATH = Path(__file__).with_name("instruction_flexible.txt")
 
 
 def build_agent(case: AuditCase, model: str, api_key: str, llm=None):
@@ -26,7 +26,7 @@ def build_agent(case: AuditCase, model: str, api_key: str, llm=None):
         name="audit_evidence_assistant",
         description="Ordnet Evidenzen einem ITGC-Objective zu und bereitet ein menschliches Review vor.",
         model=llm,
-        instruction=(Path(__file__).with_name("instruction_flexible.txt") if getattr(case, "flexible", False) else PROMPT_PATH).read_text(encoding="utf-8"),
+        instruction=PROMPT_PATH.read_text(encoding="utf-8"),
         tools=tools.functions(),
         generate_content_config=types.GenerateContentConfig(temperature=0, max_output_tokens=5000),
     )

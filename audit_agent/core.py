@@ -381,13 +381,6 @@ class AuditCase:
         self.log("Menschliches Review dokumentieren", "complete", "human", self.review)
 
 
-def load_demo(root: Path) -> AuditCase:
-    control = Control.load((root / "control.json").read_bytes())
-    samples = load_samples((root / "samples.csv").read_bytes())
-    documents = [ingest(p.name, p.read_bytes()) for p in sorted((root / "evidence").iterdir()) if p.is_file()]
-    return AuditCase(control, samples, documents)
-
-
 def csv_bytes(rows: list[dict], fields: list[str]) -> bytes:
     """Neutralize spreadsheet formulas in all exported text cells."""
     def safe(value):
