@@ -18,22 +18,27 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from .core import AuditCase, csv_rows, parse_time, OK, OPEN, EXCEPTION, OUTSIDE
-from .importer import identity, match_category, parse_datetime, read_table, suggest_columns, suggest_header_row, text_value
+from .formula import Formula, FormulaError, Missing, NoEntry, as_number, same, table_lookup
+from .importer import (_aliases, convert_value, identity, match_category, name_key, parse_datetime, parse_number, read_table,
+                       suggest_columns, suggest_header_row, text_value)
 
 SAMPLE_COLUMNS = ["sample_id", "user_id", "system", "event_at", "reference_id"]
 SAMPLE_TYPES = {"sample_id": "id", "user_id": "id", "system": "id", "event_at": "datetime", "reference_id": "id"}
 TYPES = {"id", "text", "datetime", "number", "boolean", "enum"}
 OPS = {"exists", "equals", "not_equals", "in", "not_in", "before", "on_or_before", "after", "on_or_after",
-       "within_hours", "gte", "lte", "gt", "lt", "authorized_at", "within_deadline"}
+       "within_hours", "gte", "lte", "gt", "lt", "authorized_at", "within_deadline", "lookup", "calc"}
 OP_LABELS = {
     "exists": "Wert vorhanden", "equals": "gleich", "not_equals": "ungleich", "in": "in Liste", "not_in": "nicht in Liste",
     "before": "vor", "on_or_before": "vor oder gleich", "after": "nach", "on_or_after": "nach oder gleich",
     "within_hours": "innerhalb Stunden", "gte": "≥", "lte": "≤", "gt": ">", "lt": "<",
     "authorized_at": "zum Zeitpunkt berechtigt (Berechtigungsliste)",
     "within_deadline": "innerhalb Frist je Kategorie (Stunden oder Arbeitstage)",
+    "lookup": "Soll-Wert aus Referenztabelle (z.B. Richtlinie, Mapping, Register)",
+    "calc": "nachgerechnet gemäss Formel",
 }
 RULE_KEYS = {"id", "label", "op", "left", "right", "value", "min", "max", "missing", "granularity", "on_failure",
-             "defer_failure_until", "at", "roles", "source_text", "by", "deadlines"}
+             "defer_failure_until", "at", "roles", "source_text", "by", "deadlines", "when", "keys", "result", "table",
+             "expr", "tolerance"}
 ANY_SYSTEM = "*"
 # Internal sample fields; customer column names are mapped onto them (aliases are only suggestions).
 SAMPLE_FIELDS = {
@@ -148,6 +153,32 @@ class FlexibleControl:
             raise ValueError("Jede Regel braucht eine ID und eine Beschreibung.")
         if r.get("op") not in OPS:
             raise ValueError(f"Nicht unterstützter Prüfoperator: {r.get('op')}")
+        if "when" in r:
+            Formula(r["when"])
+        if r["op"] == "lookup":
+            keys = r.get("keys")
+            if not isinstance(keys, dict) or not keys or not all(isinstance(k, str) and k.strip() for k in keys):
+                raise ValueError("lookup: keys als {\"Spalte der Referenztabelle\": \"evidence.feld\"} angeben.")
+            for v in keys.values():
+                if isinstance(v, str) and v.split(".", 1)[0] in {"evidence", "sample"}:
+                    self.ref_type(v)
+                elif not isinstance(v, (str, int, float, bool)):
+                    raise ValueError("lookup: Schlüsselwerte als Feldreferenz oder einfache Konstante angeben.")
+            if "result" in r and (not isinstance(r["result"], str) or not r["result"].strip()):
+                raise ValueError("lookup: result ist der Spaltenname des Soll-Werts.")
+            if "result" in r:
+                self.ref_type(r.get("left"))
+            if "right" in r or "value" in r:
+                raise ValueError("lookup verwendet keys und result, nicht right/value.")
+            return self._validate_common(r)
+        if r["op"] == "calc":
+            self.ref_type(r.get("left"))
+            Formula(r.get("expr"))
+            if "tolerance" in r and (type(r["tolerance"]) not in {int, float} or not 0 <= r["tolerance"] < 1e12):
+                raise ValueError("calc: tolerance als Zahl ≥ 0 angeben.")
+            if "right" in r or "value" in r:
+                raise ValueError("calc verwendet expr, nicht right/value.")
+            return self._validate_common(r)
         left_type = self.ref_type(r.get("left"))
         if r["op"] == "authorized_at":
             if left_type != "id" or self.ref_type(r.get("at")) != "datetime":
@@ -177,16 +208,7 @@ class FlexibleControl:
                 self.ref_type(r["right"])
             elif not isinstance(r["value"], (str, int, float, bool, list)) or isinstance(r["value"], float) and not math.isfinite(r["value"]):
                 raise ValueError("Regelkonstanten müssen einfache Werte sein.")
-        if r.get("missing", "open") not in {"open", "fail"} or r.get("granularity", "datetime") not in {"date", "datetime"}:
-            raise ValueError("Ungültige Missing-/Datumsregel.")
-        if r.get("on_failure", "exception") not in {"open", "exception"}:
-            raise ValueError("on_failure muss open oder exception sein.")
-        if "defer_failure_until" in r:
-            deferred = r["defer_failure_until"]
-            if not isinstance(deferred, dict) or set(deferred) != {"event", "observed", "hours"}:
-                raise ValueError("defer_failure_until benötigt event, observed und hours.")
-            if self.ref_type(deferred["event"]) != "datetime" or self.ref_type(deferred["observed"]) != "datetime" or type(deferred["hours"]) not in {int, float} or not math.isfinite(deferred["hours"]) or not 0 <= deferred["hours"] <= 1000000:
-                raise ValueError("Ungültige Frist für zurückgestellte Ausnahmen.")
+        self._validate_common(r)
         if r["op"] == "within_hours":
             for key in ["min", "max"]:
                 if key == "min" and key not in r:
@@ -200,6 +222,18 @@ class FlexibleControl:
         if r["op"] in {"before", "on_or_before", "after", "on_or_after", "within_hours"}:
             if left_type != "datetime" or ("right" in r and self.ref_type(r["right"]) != "datetime"):
                 raise ValueError("Zeitvergleich benötigt Datumsfelder.")
+
+    def _validate_common(self, r):
+        if r.get("missing", "open") not in {"open", "fail"} or r.get("granularity", "datetime") not in {"date", "datetime"}:
+            raise ValueError("Ungültige Missing-/Datumsregel.")
+        if r.get("on_failure", "exception") not in {"open", "exception"}:
+            raise ValueError("on_failure muss open oder exception sein.")
+        if "defer_failure_until" in r:
+            deferred = r["defer_failure_until"]
+            if not isinstance(deferred, dict) or set(deferred) != {"event", "observed", "hours"}:
+                raise ValueError("defer_failure_until benötigt event, observed und hours.")
+            if self.ref_type(deferred["event"]) != "datetime" or self.ref_type(deferred["observed"]) != "datetime" or type(deferred["hours"]) not in {int, float} or not math.isfinite(deferred["hours"]) or not 0 <= deferred["hours"] <= 1000000:
+                raise ValueError("Ungültige Frist für zurückgestellte Ausnahmen.")
 
     def ref_type(self, ref):
         if not isinstance(ref, str) or "." not in ref:
@@ -295,6 +329,9 @@ def control_from_spec(spec: dict, description: str = "") -> FlexibleControl:
                         rule[key] = "evidence." + _clean_field_name(rule[key])
                     elif isinstance(rule.get(key), str) and rule[key].startswith("evidence."):
                         rule[key] = "evidence." + _clean_field_name(rule[key].split(".", 1)[1])
+                if isinstance(rule.get("keys"), dict):
+                    rule["keys"] = {k: ("evidence." + _clean_field_name(v) if isinstance(v, str) and _clean_field_name(v) in control.fields
+                                        and "." not in v else v) for k, v in rule["keys"].items()}
                 rule["id"] = str(rule.get("id") or f"R{len(control.rules)+1}")
                 while rule["id"] in seen:
                     rule["id"] += "_"
@@ -314,6 +351,19 @@ def rule_text(rule, control=None):
     """Readable German description of a rule for the confirmation step."""
     label = lambda ref: ref.replace("evidence.", "Nachweis: ").replace("sample.", "Stichprobe: ") if isinstance(ref, str) else ref
     op = rule["op"]
+    cond = f" – nur wenn {rule['when']}" if rule.get("when") else ""
+    return _rule_text(rule, label, op) + cond
+
+
+def _rule_text(rule, label, op):
+    if op == "lookup":
+        keys = ", ".join(f"{k} = {label(v)}" for k, v in rule["keys"].items())
+        if rule.get("result"):
+            return f"{label(rule['left'])} entspricht «{rule['result']}» aus der Referenztabelle für {keys}"
+        return f"Eintrag in der Referenztabelle vorhanden mit {keys}"
+    if op == "calc":
+        tol = f", Toleranz {rule['tolerance']:g}" if "tolerance" in rule else ""
+        return f"{label(rule['left'])} = nachgerechnet {rule['expr']}{tol}"
     if op == "authorized_at":
         roles = ", ".join(rule.get("roles", [])) or "beliebige Rolle"
         return f"{label(rule['left'])} war am {label(rule['at'])} laut Berechtigungsliste gültig berechtigt (Rolle enthält: {roles})"
@@ -335,14 +385,55 @@ def sample_table(raw, name="samples.csv"):
     return read_table(name, raw, None, header)
 
 
-def propose_sample_mapping(table):
-    """Alias-based proposal internal field → column letter ("" = no column). The user confirms or corrects it."""
+_ID_LIKE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/#-]*")
+
+
+def id_column_profile(table, column, hints=()):
+    """How much a column looks like a unique key: share of ID-like values (letters/digits without spaces, at
+    least one digit), uniqueness, and how many values occur in the names of the uploaded evidence files."""
+    values = [text_value(r.get(column)) for r in table.rows]
+    values = [v for v in values if v]
+    if not values:
+        return {"id_like": 0.0, "unique": False, "hits": 0}
+    id_like = sum(1 for v in values if _ID_LIKE.fullmatch(v) and re.search(r"\d", v) and re.search(r"[A-Za-z]", v)
+                  and not parse_number_safe(v)) / len(values)
+    names = [identity(h) for h in hints]
+    hits = sum(1 for v in values if len(v) >= 4 and any(identity(v) in n for n in names))
+    return {"id_like": id_like, "unique": len(set(values)) == len(values), "hits": hits}
+
+
+def parse_number_safe(text):
+    try:
+        parse_number(text)
+        return True
+    except (ValueError, TypeError, ArithmeticError):
+        return False
+
+
+def propose_sample_mapping(table, hints=()):
+    """Proposal internal field → column letter ("" = no column). The user confirms or corrects it.
+
+    First by column names (aliases). The key for linking (Vorgangs-ID) is additionally checked against the
+    values: a column with unique ID-like values that also occur in the evidence file names (hints) is preferred,
+    so e.g. «Vertrags-ID» is found even without a known column name and a category column is never the key.
+    """
     ranked = suggest_columns(table, SAMPLE_FIELDS)
     candidates = sorted(((r["score"], f, r["column"]) for f, rs in ranked.items() for r in rs if r["score"] >= 65), reverse=True)
     mapping, used = {f: "" for f in SAMPLE_FIELDS}, set()
     for score, field, col in candidates:
         if not mapping[field] and col not in used:
             mapping[field], used = col, used | {col}
+    profiles = {c: id_column_profile(table, c, hints) for c in table.columns}
+    keys = [c for c, p in profiles.items() if p["unique"] and p["id_like"] >= 0.9]
+    best = max(keys, key=lambda c: (profiles[c]["hits"], profiles[c]["id_like"]), default="")
+    ref = mapping["reference_id"]
+    if best and best != ref and best != mapping["user_id"]:
+        current = profiles.get(ref) if ref else None
+        # No key column by name, or the evidence names clearly point to another column.
+        if not ref and not mapping["user_id"] or current and profiles[best]["hits"] > max(current["hits"], 0) * 2 and profiles[best]["hits"] >= 1:
+            if mapping["sample_id"] == best:
+                mapping["sample_id"] = ""
+            mapping["reference_id"] = best
     return mapping
 
 
@@ -577,7 +668,208 @@ def evaluate_deadline(rule, control, sample, record, now=None):
     return result
 
 
-def evaluate_rule(rule, control, sample, record, roster=None):
+def fill_from_sample(record, sample, control):
+    """Fields the evidence does not show are taken from the internal sample if a column clearly carries them
+    (same name, label or alias), e.g. line of business or reporting date. Evidence values always take precedence;
+    taken values are listed in record["_from_sample"]."""
+    extras = sample.get("_extra") or {}
+    if not extras:
+        return record
+    by_key = {}
+    for column, value in extras.items():
+        by_key.setdefault(name_key(column), (column, value))
+    for field, spec in control.fields.items():
+        if field in BASE_FIELDS or record.get(field) not in (None, "") or field in record.get("_errors", {}):
+            continue
+        hit = next((by_key[k] for k in sorted(_aliases(field, spec)) if k in by_key), None)
+        if not hit:
+            continue
+        try:
+            value, precision = convert_value(hit[1], spec, control.timezone)
+        except (ValueError, TypeError, ArithmeticError):
+            continue
+        if value is None:
+            continue
+        record[field] = value
+        if precision:
+            record.setdefault("_precision", {})[field] = precision
+        record.setdefault("_from_sample", {})[field] = hit[0]
+    return record
+
+
+def _guess(text, zone):
+    """Value of a sample column without a declared type: number, date or text."""
+    try:
+        return float(parse_number(text))
+    except (ValueError, TypeError, ArithmeticError):
+        pass
+    try:
+        value, _ = parse_datetime(text, zone, "DMY")
+        return parse_time(value).astimezone(ZoneInfo(zone))
+    except (ValueError, TypeError):
+        return text_value(text)
+
+
+def formula_variables(control, sample, record):
+    """Name → value for formulas: evidence fields, sample fields, then sample columns (by name)."""
+    zone = ZoneInfo(control.timezone)
+    extras = {name_key(k): v for k, v in (sample.get("_extra") or {}).items()}
+
+    def typed(value, kind):
+        if value is None or value == "":
+            return None
+        if kind == "datetime":
+            return parse_time(value).astimezone(zone)
+        if kind == "number":
+            return float(Decimal(str(value)))
+        return value
+
+    def get(name):
+        if not name.startswith("_") and name in record:
+            if name in record.get("_errors", {}):
+                raise FormulaError(f"Wert «{name}» unsicher: {record['_errors'][name]}")
+            return typed(record.get(name), control.fields.get(name, {}).get("type"))
+        if name in SAMPLE_TYPES and sample.get(name):
+            return typed(sample.get(name), SAMPLE_TYPES[name])
+        if name_key(name) in extras:
+            return _guess(extras[name_key(name)], control.timezone)
+        return None
+    return get
+
+
+def rule_applies(rule, control, sample, record, tables=None):
+    """True/False for the rule's condition («when»); None if it cannot be decided (rule is then applied)."""
+    if not rule.get("when"):
+        return True
+    try:
+        return bool(Formula(rule["when"]).evaluate(formula_variables(control, sample, record), tables or [], lenient=True))
+    except FormulaError:
+        return None
+
+
+def _key_values(rule, sample, record):
+    pairs = []
+    for column, ref in rule["keys"].items():
+        if isinstance(ref, str) and ref.split(".", 1)[0] in {"evidence", "sample"}:
+            value, _, error, _ = _resolve(ref, sample, record)
+            if error:
+                raise FormulaError(f"{ref.split('.', 1)[1]} unsicher: {error}")
+            if value in (None, ""):
+                raise Missing(ref.split(".", 1)[1])
+            pairs.append((column, value))
+        else:
+            pairs.append((column, ref))
+    return pairs
+
+
+def evaluate_lookup(rule, control, sample, record, tables):
+    result = {"rule_id": rule["id"], "label": rule["label"], "status": OPEN, "reason": "", "left": None, "right": None, "sources": []}
+    try:
+        pairs = _key_values(rule, sample, record)
+        expected, source = table_lookup(tables, rule.get("result", ""), pairs, rule.get("table", ""))
+    except Missing as exc:
+        result["reason"] = f"Benötigter Wert fehlt oder wurde nicht zugeordnet ({exc.name})."
+        return result
+    except NoEntry as exc:
+        if not rule.get("result") and rule.get("on_failure") != "open":
+            result["status"] = EXCEPTION
+            result["short"] = f"{rule['label']}: {exc}"
+        result["reason"] = str(exc)[0].upper() + str(exc)[1:] + "."
+        return result
+    except FormulaError as exc:
+        result["reason"] = str(exc)[0].upper() + str(exc)[1:] + "."
+        result["short"] = f"{rule['label']}: {exc}"
+        return result
+    result["sources"] = [source]
+    where = f"{source['name']} / {source['locator']}"
+    if not rule.get("result"):
+        result["status"], result["reason"] = OK, f"Eintrag vorhanden ({where})."
+        return result
+    left, _, error, known = _resolve(rule["left"], sample, record)
+    result["left"], result["right"] = left, text_value(expected)
+    if error:
+        result["reason"] = "Konvertierung unklar: " + error
+        return result
+    if left in (None, ""):
+        result["status"] = EXCEPTION if known and rule.get("missing") == "fail" else OPEN
+        result["reason"] = "Benötigter Wert fehlt oder wurde nicht zugeordnet."
+        return result
+    if same(left, expected):
+        result["status"], result["reason"] = OK, f"Entspricht Soll-Wert {text_value(expected)} ({where})."
+    else:
+        result["status"] = OPEN if rule.get("on_failure") == "open" else EXCEPTION
+        result["reason"] = f"Ist {text_value(left)}, Soll {text_value(expected)} gemäss {where}."
+        result["short"] = f"{rule['label']}: {text_value(left)} statt {text_value(expected)} (Soll gemäss {source['name']})"
+    return result
+
+
+def _half_unit(value):
+    text = text_value(value)
+    if "e" in text.casefold():
+        return 0.0
+    decimals = len(text.split(".", 1)[1]) if "." in text else 0
+    return 0.5 * 10 ** -decimals
+
+
+def _fmt_number(x):
+    return f"{x:,.6f}".rstrip("0").rstrip(".").replace(",", "’")
+
+
+def evaluate_calc(rule, control, sample, record, tables):
+    result = {"rule_id": rule["id"], "label": rule["label"], "status": OPEN, "reason": "", "left": None, "right": None, "sources": []}
+    formula = Formula(rule["expr"])
+    try:
+        expected = as_number(formula.evaluate(formula_variables(control, sample, record), tables or []))
+    except Missing as exc:
+        result["reason"] = f"Benötigter Wert fehlt oder wurde nicht zugeordnet ({exc.name})."
+        return result
+    except FormulaError as exc:
+        result["reason"] = f"Nachrechnung nicht möglich: {exc}."
+        result["short"] = f"{rule['label']}: Nachrechnung nicht möglich ({exc})"
+        return result
+    result["sources"] = list(getattr(formula, "sources", []))
+    left, _, error, known = _resolve(rule["left"], sample, record)
+    result["left"], result["right"] = left, _fmt_number(expected)
+    if error:
+        result["reason"] = "Konvertierung unklar: " + error
+        return result
+    if left in (None, ""):
+        result["status"] = EXCEPTION if known and rule.get("missing") == "fail" else OPEN
+        result["reason"] = "Benötigter Wert fehlt oder wurde nicht zugeordnet."
+        return result
+    try:
+        actual = as_number(left)
+    except FormulaError as exc:
+        result["reason"] = f"Vergleich nicht möglich: {exc}."
+        return result
+    # Tolerance: configured value, at least half a unit of the shown decimals (rounded figures are not a deviation).
+    tol = max(float(rule.get("tolerance", 0)), _half_unit(left)) + 1e-12
+    ok = abs(actual - expected) <= tol or abs(actual - expected * 100) <= tol  # also accepts percent notation (6.25 = 0.0625)
+    if ok:
+        result["status"], result["reason"] = OK, f"Nachgerechnet {_fmt_number(expected)}, ausgewiesen {text_value(left)}."
+    else:
+        result["status"] = OPEN if rule.get("on_failure") == "open" else EXCEPTION
+        result["reason"] = f"Nachgerechnet {_fmt_number(expected)}, ausgewiesen {text_value(left)}."
+        result["short"] = f"{rule['label']}: ausgewiesen {text_value(left)}, nachgerechnet {_fmt_number(expected)}"
+    return result
+
+
+def evaluate_rule(rule, control, sample, record, roster=None, tables=None):
+    applies = rule_applies(rule, control, sample, record, tables)
+    if applies is False:
+        return {"rule_id": rule["id"], "label": rule["label"], "status": OK, "left": None, "right": None,
+                "not_applicable": True, "reason": f"Nicht anwendbar (Bedingung «{rule['when']}» trifft nicht zu)."}
+    result = _evaluate_rule(rule, control, sample, record, roster, tables)
+    if applies is None:
+        result["reason"] += f" Bedingung «{rule['when']}» nicht entscheidbar; Regel angewendet."
+    return result
+
+
+def _evaluate_rule(rule, control, sample, record, roster=None, tables=None):
+    if rule["op"] == "lookup":
+        return evaluate_lookup(rule, control, sample, record, tables or [])
+    if rule["op"] == "calc":
+        return evaluate_calc(rule, control, sample, record, tables or [])
     if rule["op"] == "authorized_at":
         return evaluate_authorization(rule, control, sample, record, roster)
     if rule["op"] == "within_deadline":
@@ -798,18 +1090,19 @@ def pick_example(control, samples, records, population=None):
 class FlexibleCase(AuditCase):
     flexible = True
 
-    def __init__(self, control, samples, documents, records, receipts, input_errors=None, roster=None, population=None):
+    def __init__(self, control, samples, documents, records, receipts, input_errors=None, roster=None, population=None, tables=None):
         if not receipts or any(not r.get("confirmed_by") or not r.get("confirmed_at") for r in receipts):
             raise ValueError("Jeder Kundenimport benötigt eine dokumentierte menschliche Bestätigung.")
         super().__init__(control, samples, documents, input_errors)
         self.records, self.imports = records, receipts
         self.roster = roster
         self.population = population
+        self.tables = tables or []
         self.log("Interpretation und Importzuordnungen bestätigt", "complete", "human",
                  {"control_digest": control.digest(), "imports": receipts})
 
     def dataset_digest(self):
-        data = {"base": super().dataset_digest(), "records": self.records, "roster": self.roster,
+        data = {"base": super().dataset_digest(), "records": self.records, "roster": self.roster, "tables": self.tables,
                 "population": self.population, "imports": self.imports}
         return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
@@ -885,7 +1178,8 @@ class FlexibleCase(AuditCase):
                 elif c.fields.get("as_of", {}).get("type") == "datetime" and merged.get("as_of") and parse_time(merged["as_of"]) > datetime.now(timezone.utc):
                     f["reason"] = "Exportstichtag liegt in der Zukunft."
                 else:
-                    results = [evaluate_rule(rule, c, sample, merged, self.roster) for rule in c.rules]
+                    fill_from_sample(merged, sample, c)
+                    results = [evaluate_rule(rule, c, sample, merged, self.roster, self.tables) for rule in c.rules]
                     if pop:
                         plink = pop.link(sample)
                         note = population_note(plink)
@@ -913,7 +1207,8 @@ class FlexibleCase(AuditCase):
             self.precheck()
         c = self.control
         general, per_sample = [], []
-        if c.uses_roster() and self.roster is None:
+        if c.uses_roster() and self.roster is None and any("Keine bestätigte Berechtigungsliste" in r.get("reason", "")
+                                                          for f in self.findings for r in f.get("rule_results") or []):
             general.append("Bitte die Berechtigungsliste mit Rolle sowie «gültig ab / gültig bis» je Person für den Prüfzeitraum zustellen.")
         for m in c.manual_checks:
             general.append(f"{m['text']}: Bitte Nachweis bzw. kurze Erläuterung zustellen.")

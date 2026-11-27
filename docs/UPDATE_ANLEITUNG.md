@@ -1,6 +1,15 @@
 # Update-Anleitung: Version 3.0 auf GitHub und Streamlit
 
 ## Was sich ändert
+- Neuer Name: **Tickmark – Audit Evidence Agent** (für beliebige Kontrollen, nicht nur ITGC).
+- Der Agent erkennt die Art der Kontrolle: Eine Berechtigungsliste wird nur bei echten Berechtigungsprüfungen
+  verlangt. Bei Konfigurations-, Stammdaten- oder Berechnungskontrollen prüft er Soll-Werte aus einer
+  Referenztabelle (z.B. Mapping-Matrix der Richtlinie als Excel in Schritt 1) und rechnet Werte nach.
+  Regeln können eine Bedingung haben (z.B. «nur bei Override»; dann Genehmigung im Register prüfen).
+- Die Vorgangs-ID der Stichprobe wird auch ohne bekannten Spaltennamen erkannt: bevorzugt die Spalte mit
+  eindeutigen ID-Werten, die in den Dateinamen der Nachweise vorkommen (z.B. «Vertrags-ID»).
+- Werte, die nicht im Nachweis stehen, aber in der Stichprobe (z.B. Sparte, Deckungsbasis, Stichtag),
+  werden aus der Stichprobe übernommen und im Beispiel als solche angezeigt.
 - Keine Prozessauswahl, keine Kontrollvorlagen, kein control.json-Upload mehr. Die Kontrolle wird im
   Textfeld beschrieben; die KI schlägt Kriterien vor, das Team bestätigt oder korrigiert.
 - Keine 80'000-Zeichen-Grenze mehr: Tabellen bis 100'000 Zeilen / 100 Spalten / 20 MB werden vollständig
@@ -61,7 +70,8 @@ Variante B (Web-Upload): Im Branch `version2` die geänderten Dateien hochladen
 4. Name erfassen, «Prüfung starten».
    Richtwert: 17 erfüllt, 3 Ausnahmen, 5 offen. SAP-Testfall (Ordner testfall-sap-changes, mit
    Berechtigungsliste und Population): 5 erfüllt, 4 Ausnahmen, 1 offen. Oracle-Testfall (Ordner
-   testfall-oracle-processing-errors, Incident Standard in Schritt 1): 13 erfüllt, 2 Ausnahmen (S01, S11). Abweichungen der KI (z.B. andere Zuordnung) in der
+   testfall-oracle-processing-errors, Incident Standard in Schritt 1): 13 erfüllt, 2 Ausnahmen (S01, S11). Earning-Pattern-Testfall (Ordner testfall-earning-pattern, Policy-PDF und
+   Pattern-Excel in Schritt 1, Screenshots als Kundennachweise, AER unter «Weitere Unterlagen»): 14 erfüllt, 1 Ausnahme (S09). Abweichungen der KI (z.B. andere Zuordnung) in der
    Oberfläche korrigieren und für Folie 15 (Golden Set) dokumentieren.
 
 Hinweis: Nur synthetische Daten verwenden; Inhalte werden an Gemini gesendet.
