@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -45,8 +46,7 @@ CSS = """
 h1, h2, h3 {letter-spacing: -0.01em;}
 .evia-hero {display: flex; gap: 1.1rem; align-items: center; padding: 1.3rem 1.5rem; margin-bottom: 1.2rem;
   border-radius: 14px; background: linear-gradient(120deg, #0F2A4A 0%, #1E5BB8 100%); color: #fff;}
-.evia-logo {flex: 0 0 auto; width: 56px; height: 56px; border-radius: 14px; background: rgba(255,255,255,.14);
-  display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.15rem; letter-spacing: .04em;}
+.evia-logo {flex: 0 0 auto; width: 58px; height: 58px; border-radius: 14px; box-shadow: 0 0 0 2px rgba(255,255,255,.25);}
 .evia-hero h1 {color: #fff; font-size: 1.75rem; margin: 0; padding: 0; line-height: 1.25;}
 .evia-hero p {margin: .35rem 0 0; color: rgba(255,255,255,.85); font-size: .95rem; max-width: 900px;}
 .evia-step {display: flex; align-items: center; gap: .7rem; margin: 2.2rem 0 .6rem; padding-bottom: .5rem;
@@ -66,7 +66,7 @@ h1, h2, h3 {letter-spacing: -0.01em;}
 </style>
 """
 
-st.set_page_config(page_title="EVIA · Evidence Intelligence Agent", page_icon=str(Path(__file__).parent / "assets" / "icon.png"), layout="wide")
+st.set_page_config(page_title="EVIA · Evidence Intelligence Agent", page_icon=str(ROOT / "assets" / "icon.png"), layout="wide")
 ss = st.session_state
 ss.setdefault("analysis", {})
 ss.setdefault("spec_version", 0)
@@ -186,7 +186,8 @@ def step(n):
     flow_box.markdown(f'<ul class="evia-flow">{items}</ul>', unsafe_allow_html=True)
 
 
-st.markdown('<div class="evia-hero"><div class="evia-logo">EVIA</div><div><h1>EVIA – Evidence Intelligence Agent</h1>'
+LOGO = base64.b64encode((ROOT / "assets" / "icon.png").read_bytes()).decode()
+st.markdown(f'<div class="evia-hero"><img class="evia-logo" src="data:image/png;base64,{LOGO}" alt="EVIA"><div><h1>EVIA – Evidence Intelligence Agent</h1>'
             "<p>Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
             "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.</p></div></div>",
             unsafe_allow_html=True)
@@ -322,6 +323,8 @@ with st.expander("Internes Prüfschema (Zielfelder für Kundennachweise) und Zuo
     zone_default = spec.get("timezone") if spec.get("timezone") in ZONES else "Europe/Zurich"
     control_zone = k2.selectbox("Zeitzone der Kontrolle", ZONES, index=ZONES.index(zone_default), key=f"zone_{v}")
     control_system = k3.text_input("System eingrenzen (optional)", value=spec.get("system", ""), key=f"system_{v}")
+    require_tz = st.checkbox("Zeitangaben müssen eine Zeitzone enthalten (sonst offen statt angenommen)",
+                             value=spec.get("require_timezone") is True, key=f"reqtz_{v}")
     p1, p2 = st.columns(2)
     period_start = p1.text_input("Prüfperiode von (optional, ISO mit Offset)", value=spec.get("period_start", ""), key=f"ps_{v}")
     period_end = p2.text_input("Prüfperiode bis (optional)", value=spec.get("period_end", ""), key=f"pe_{v}")
@@ -408,7 +411,7 @@ def edited_spec():
     assumptions = list(spec.get("assumptions", [])) + [f"Prüfpunkt «{m['text']}» vom Audit-Team als nicht anwendbar deaktiviert." for m in deactivated]
     assumptions += [f"Regel «{r['label']}» vom Audit-Team deaktiviert." for r in rules if not r["active"]]
     return {**spec, "rules": rules, "fields": fields, "manual_checks": manual, "assumptions": assumptions,
-            "match_fields": match_fields, "timezone": control_zone, "system": control_system.strip(),
+            "match_fields": match_fields, "timezone": control_zone, "require_timezone": require_tz, "system": control_system.strip(),
             "period_start": period_start.strip(), "period_end": period_end.strip()}
 
 

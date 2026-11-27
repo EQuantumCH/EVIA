@@ -431,3 +431,22 @@ def test_partial_evidence_differences_only_count_for_checked_fields():
     case = FlexibleCase(c, samples, [], rows, [{"confirmed_by": "x", "confirmed_at": "y"}])
     f = case.precheck()[0]
     assert f["status"] == OK, f["reason"]
+
+
+def test_time_zone_required_and_event_before_start_is_not_ok():
+    from audit_agent.importer import parse_datetime
+    from audit_agent.flexible import evaluate_rule
+    with pytest.raises(ValueError, match="Zeitzone fehlt"):
+        parse_datetime("01.09.2026 18:00", "Europe/Zurich", "DMY", require_zone=True)
+    assert parse_datetime("2026-09-01T18:00:00+02:00", require_zone=True)[0].startswith("2026-09-01T16:00")
+    assert parse_datetime("01.09.2026", require_zone=True)[1] == "date"  # a date alone has no time of day to qualify
+    spec = {"title": "t", "objective": "x", "match_fields": ["system", "user_id"], "require_timezone": True,
+            "fields": {"disabled_at": {"type": "datetime"}},
+            "rules": [{"id": "R1", "label": "Innert 24 h", "op": "within_hours", "left": "evidence.disabled_at", "right": "sample.event_at", "max": 24}]}
+    c = control_from_spec(spec, "x")
+    assert c.require_timezone
+    sample = {"event_at": "2026-09-01T15:00:00+00:00"}
+    rec = lambda v: {"_precision": {}, "_errors": {}, "disabled_at": v}
+    assert evaluate_rule(c.rules[0], c, sample, rec("2026-09-02T15:00:00+00:00"))["status"] == OK  # exactly 24 h
+    before = evaluate_rule(c.rules[0], c, sample, rec("2026-08-31T15:00:00+00:00"))
+    assert before["status"] == OPEN and "unplausibel" in before["short"]

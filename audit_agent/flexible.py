@@ -81,6 +81,7 @@ class FlexibleControl:
     fields: dict
     rules: list
     id_case_sensitive: bool = False
+    require_timezone: bool = False
     description: str = ""
     process: str = ""
     manual_checks: list = dc_field(default_factory=list)
@@ -326,7 +327,8 @@ def control_from_spec(spec: dict, description: str = "") -> FlexibleControl:
         period_start=period_start, period_end=period_end,
         objective=str(spec.get("objective") or description or "Kontrolle gemäss Beschreibung")[:2000],
         timezone=str(spec.get("timezone") or "Europe/Zurich"), match_fields=match, fields=merged, rules=[],
-        id_case_sensitive=bool(spec.get("id_case_sensitive", False)), description=description[:5000],
+        id_case_sensitive=bool(spec.get("id_case_sensitive", False)), require_timezone=spec.get("require_timezone") is True,
+        description=description[:5000],
         process=str(spec.get("process") or "")[:120], manual_checks=manual,
         assumptions=[str(a)[:500] for a in (spec.get("assumptions") or []) if str(a).strip()][:20])
     try:
@@ -362,6 +364,10 @@ def control_from_spec(spec: dict, description: str = "") -> FlexibleControl:
                                           "reason": "Technisch nicht ausführbar: " + str(exc)})
     control.validate()
     return control
+
+
+def label_ref(ref):
+    return ref.replace("evidence.", "Nachweis: ").replace("sample.", "Stichprobe: ") if isinstance(ref, str) else ref
 
 
 def rule_text(rule, control=None):
@@ -943,6 +949,11 @@ def _evaluate_rule(rule, control, sample, record, roster=None, tables=None):
                 if op == "within_hours":
                     hours = (left - right).total_seconds() / 3600
                     result["elapsed_hours"] = round(hours, 6)
+                    if hours < 0 and "min" not in rule:
+                        # Before the starting point: not "within the deadline" but implausible; clarify, never OK.
+                        result["reason"] = f"{label_ref(rule['left'])} liegt {abs(hours):.1f} h vor {label_ref(rule['right'])}. Plausibilität klären."
+                        result["short"] = f"{rule['label']}: Zeitpunkt liegt {abs(hours):.1f} h vor dem Ausgangszeitpunkt (unplausibel, klären)"
+                        return result
                     passed = ("min" not in rule or hours >= rule["min"]) and hours <= rule["max"]
                 else:
                     passed = {"before": lambda: left < right, "on_or_before": lambda: left <= right,
@@ -1269,6 +1280,8 @@ class FlexibleCase(AuditCase):
                     phrase = short_rule(r, c)
                     if "nur Datum" in phrase:
                         questions.append(f"{r['label']}: Nur Datum vorhanden. Bitte die Uhrzeit inkl. Zeitzone belegen.")
+                    elif "ohne Zeitzone" in phrase:
+                        questions.append(f"{r['label']}: Zeitangabe ohne Zeitzone. Bitte den Zeitpunkt mit Zeitzone belegen.")
                     elif "fehlt" in phrase or "unsicher" in phrase:
                         questions.append(f"{r['label']}: Angabe fehlt oder ist nicht eindeutig lesbar. Bitte Nachweis zustellen.")
                     elif r["rule_id"] == "POP":
@@ -1348,6 +1361,8 @@ def short_rule(r, control):
         return f"{label}: Angabe fehlt im Nachweis"
     if "Nur Datum vorhanden" in reason:
         return f"{label}: nur Datum, Uhrzeit fehlt"
+    if reason.startswith("Konvertierung unklar") and "Zeitzone fehlt" in reason:
+        return f"{label}: Zeitangabe ohne Zeitzone"
     if reason.startswith("Konvertierung unklar"):
         return f"{label}: Angabe unsicher/unleserlich"
     left, right = r.get("left"), r.get("right")
