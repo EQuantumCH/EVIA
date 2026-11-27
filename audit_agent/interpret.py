@@ -140,12 +140,15 @@ Regeln:
 - Leite den Prüfprozess (process) aus der Beschreibung ab, z.B. Change Management, Benutzerverwaltung
   Eintritte/Austritte, Berechtigungsrezertifizierung, Konfiguration, Batch/Job-Überwachung.
 - aliases: typische deutsche und englische Spaltennamen in Kundenexporten (je 4-10).
-- Zeitzone: Europe/Zurich, falls nichts anderes beschrieben.
+- Zeitzone: Europe/Zurich, falls nichts anderes beschrieben. Verlangt die Beschreibung ausdrücklich Zeitangaben
+  mit Zeitzone, "require_timezone": true setzen (Zeiten ohne Zeitzone bleiben dann offen statt angenommen).
+- within_hours misst die Stunden von right (Ausgangspunkt) bis left; liegt left vor right, bleibt die
+  Position zur Klärung offen. "min" nur setzen, wenn eine Mindestdauer verlangt ist.
 - Prüfperiode/System nur setzen, wenn in der Beschreibung genannt (ISO 8601 mit UTC-Offset), sonst "".
 
 Antworte nur mit JSON in dieser Struktur:
 {{"control_id":"KTRL-...","title":"...","process":"...","objective":"...","system":"","period_start":"","period_end":"",
- "timezone":"Europe/Zurich","match_fields":["system","reference_id"],
+ "timezone":"Europe/Zurich","require_timezone":false,"match_fields":["system","reference_id"],
  "fields":{{"<feld>":{{"type":"datetime","label":"...","aliases":["..."],"values":["nur für enum"]}}}},
  "rules":[{{"id":"R1","label":"kurze deutsche Beschreibung","op":"...","left":"evidence.x","right":"evidence.y","source_text":"..."}}],
  "manual_checks":[{{"id":"M1","text":"...","reason":"..."}}],

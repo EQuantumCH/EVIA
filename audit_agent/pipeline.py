@@ -24,6 +24,7 @@ def mapping_from_proposal(proposal: dict, schema: dict, table) -> dict:
 
 def import_table(table, role, mapping, options, control):
     schema = schema_for(role, control)
+    options = {**options, "require_zone": getattr(control, "require_timezone", False)}
     records, receipt = normalize_table(table, schema, mapping, options)
     receipt.update(role=role, kind=table.kind)
     return records, receipt
@@ -33,6 +34,7 @@ def import_extraction(name, raw, extraction, role, control, options, edits=None)
     schema = schema_for(role, control)
     table = extraction_table(name, raw, extraction, schema, edits)
     mapping = {f: {"column": f} for f in schema}
+    options = {**options, "require_zone": getattr(control, "require_timezone", False)}
     records, receipt = normalize_table(table, schema, mapping, options)
     receipt.update(role=role, kind=table.kind, recognised_records=len(extraction["records"]),
                    unreadable=extraction.get("unreadable", []), model_issues=extraction.get("issues", []),

@@ -406,8 +406,12 @@ def _parse_time_value(extra_time):
     return time(hour, minute, second)
 
 
-def parse_datetime(value, zone_name="Europe/Zurich", date_order="DMY", extra_time=None, epoch=None, zone_value=None):
-    """Return (UTC ISO string, precision). Precision 'date' means no time of day was documented."""
+def parse_datetime(value, zone_name="Europe/Zurich", date_order="DMY", extra_time=None, epoch=None, zone_value=None,
+                   require_zone=False):
+    """Return (UTC ISO string, precision). Precision 'date' means no time of day was documented.
+
+    require_zone: a time of day without an explicit time zone (offset, zone token or zone column) is rejected
+    instead of being read in the control time zone (for controls that demand time zones)."""
     if not text_value(value):
         return None, None
     precision, inline_zone = "datetime", None
@@ -432,6 +436,8 @@ def parse_datetime(value, zone_name="Europe/Zurich", date_order="DMY", extra_tim
             raise ValueError("Datum enthält bereits eine abweichende Uhrzeit.")
         dt, precision = datetime.combine(dt.date(), t, tzinfo=dt.tzinfo), "datetime"
     if dt.tzinfo is None:
+        if require_zone and precision == "datetime" and not inline_zone and not text_value(zone_value):
+            raise ValueError("Zeitzone fehlt; die Kontrolle verlangt Zeitangaben mit Zeitzone.")
         zone = inline_zone or parse_zone(zone_value) or ZoneInfo(zone_name)
         dt = _localize(dt, zone)
     return dt.astimezone(timezone.utc).isoformat(), precision
@@ -559,7 +565,7 @@ def normalize_table(table, fields, mapping, options):
                 elif spec["type"] == "datetime":
                     row[field], row["_precision"][field] = parse_datetime(
                         value, zone, options.get("date_order", "DMY"), source.get(selection.get("time_column")),
-                        table.epoch, source.get(zone_column) if zone_column else None)
+                        table.epoch, source.get(zone_column) if zone_column else None, options.get("require_zone", False))
                 elif spec["type"] == "number":
                     row[field] = parse_number(value, options.get("decimal_separator", "."))
                 elif spec["type"] in {"enum", "boolean"}:

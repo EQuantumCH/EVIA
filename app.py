@@ -323,6 +323,8 @@ with st.expander("Internes Prüfschema (Zielfelder für Kundennachweise) und Zuo
     zone_default = spec.get("timezone") if spec.get("timezone") in ZONES else "Europe/Zurich"
     control_zone = k2.selectbox("Zeitzone der Kontrolle", ZONES, index=ZONES.index(zone_default), key=f"zone_{v}")
     control_system = k3.text_input("System eingrenzen (optional)", value=spec.get("system", ""), key=f"system_{v}")
+    require_tz = st.checkbox("Zeitangaben müssen eine Zeitzone enthalten (sonst offen statt angenommen)",
+                             value=spec.get("require_timezone") is True, key=f"reqtz_{v}")
     p1, p2 = st.columns(2)
     period_start = p1.text_input("Prüfperiode von (optional, ISO mit Offset)", value=spec.get("period_start", ""), key=f"ps_{v}")
     period_end = p2.text_input("Prüfperiode bis (optional)", value=spec.get("period_end", ""), key=f"pe_{v}")
@@ -409,7 +411,7 @@ def edited_spec():
     assumptions = list(spec.get("assumptions", [])) + [f"Prüfpunkt «{m['text']}» vom Audit-Team als nicht anwendbar deaktiviert." for m in deactivated]
     assumptions += [f"Regel «{r['label']}» vom Audit-Team deaktiviert." for r in rules if not r["active"]]
     return {**spec, "rules": rules, "fields": fields, "manual_checks": manual, "assumptions": assumptions,
-            "match_fields": match_fields, "timezone": control_zone, "system": control_system.strip(),
+            "match_fields": match_fields, "timezone": control_zone, "require_timezone": require_tz, "system": control_system.strip(),
             "period_start": period_start.strip(), "period_end": period_end.strip()}
 
 
