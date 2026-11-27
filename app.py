@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -45,8 +46,7 @@ CSS = """
 h1, h2, h3 {letter-spacing: -0.01em;}
 .evia-hero {display: flex; gap: 1.1rem; align-items: center; padding: 1.3rem 1.5rem; margin-bottom: 1.2rem;
   border-radius: 14px; background: linear-gradient(120deg, #0F2A4A 0%, #1E5BB8 100%); color: #fff;}
-.evia-logo {flex: 0 0 auto; width: 56px; height: 56px; border-radius: 14px; background: rgba(255,255,255,.14);
-  display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.15rem; letter-spacing: .04em;}
+.evia-logo {flex: 0 0 auto; width: 58px; height: 58px; border-radius: 14px; box-shadow: 0 0 0 2px rgba(255,255,255,.25);}
 .evia-hero h1 {color: #fff; font-size: 1.75rem; margin: 0; padding: 0; line-height: 1.25;}
 .evia-hero p {margin: .35rem 0 0; color: rgba(255,255,255,.85); font-size: .95rem; max-width: 900px;}
 .evia-step {display: flex; align-items: center; gap: .7rem; margin: 2.2rem 0 .6rem; padding-bottom: .5rem;
@@ -66,7 +66,7 @@ h1, h2, h3 {letter-spacing: -0.01em;}
 </style>
 """
 
-st.set_page_config(page_title="EVIA · Evidence Intelligence Agent", page_icon=str(Path(__file__).parent / "assets" / "icon.png"), layout="wide")
+st.set_page_config(page_title="EVIA · Evidence Intelligence Agent", page_icon=str(ROOT / "assets" / "icon.png"), layout="wide")
 ss = st.session_state
 ss.setdefault("analysis", {})
 ss.setdefault("spec_version", 0)
@@ -186,7 +186,8 @@ def step(n):
     flow_box.markdown(f'<ul class="evia-flow">{items}</ul>', unsafe_allow_html=True)
 
 
-st.markdown('<div class="evia-hero"><div class="evia-logo">EVIA</div><div><h1>EVIA – Evidence Intelligence Agent</h1>'
+LOGO = base64.b64encode((ROOT / "assets" / "icon.png").read_bytes()).decode()
+st.markdown(f'<div class="evia-hero"><img class="evia-logo" src="data:image/png;base64,{LOGO}" alt="EVIA"><div><h1>EVIA – Evidence Intelligence Agent</h1>'
             "<p>Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
             "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.</p></div></div>",
             unsafe_allow_html=True)
