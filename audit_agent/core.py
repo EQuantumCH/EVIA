@@ -1,7 +1,7 @@
-"""Evidence ingestion and deterministic ITGC prechecks.
+"""Shared building blocks: evidence ingestion (documents with locators), status constants and the
+audit case with its event log and review. The per-sample checks live in flexible.py.
 
-The 24-hour rule is a fictional client policy, not an auditing standard.
-Model output cannot change the results produced here.
+Model output cannot change the results produced by the rule engine.
 """
 from __future__ import annotations
 
@@ -9,10 +9,9 @@ import csv
 import hashlib
 import io
 import json
-import math
 import uuid
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +27,6 @@ OK = "VORPRUEFUNG_OHNE_AUFFAELLIGKEIT"
 OPEN = "OFFEN"
 EXCEPTION = "AUSNAHME"
 OUTSIDE = "AUSSERHALB_PERIODE"
-IAM_FIELDS = {"employee_id", "system", "status", "disabled_at", "as_of"}
-SAMPLE_FIELDS = {"employee_id", "system", "termination_at"}
 
 
 def stamp() -> str:
@@ -42,30 +39,6 @@ def parse_time(value: str) -> datetime:
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ValueError("Zeitstempel braucht Zeitzone, z.B. 2026-09-01T17:00:00+02:00")
     return dt.astimezone(timezone.utc)
-
-
-@dataclass
-class Control:
-    control_id: str
-    title: str
-    system: str
-    period_start: str
-    period_end: str
-    max_hours: float
-    objective: str
-
-    @classmethod
-    def load(cls, raw: bytes) -> "Control":
-        if len(raw) > MAX_BYTES:
-            raise ValueError("Kontrolldatei zu gross.")
-        obj = cls(**json.loads(raw))
-        if not all(isinstance(v, str) and v.strip() for k, v in asdict(obj).items() if k != "max_hours"):
-            raise ValueError("Kontrollfelder müssen ausgefüllte Texte sein.")
-        if parse_time(obj.period_start) >= parse_time(obj.period_end):
-            raise ValueError("Ungültige Prüfperiode.")
-        if isinstance(obj.max_hours, bool) or not isinstance(obj.max_hours, (int, float)) or not math.isfinite(obj.max_hours) or not 0 < obj.max_hours <= 720:
-            raise ValueError("max_hours muss zwischen 0 und 720 Stunden liegen.")
-        return obj
 
 
 def csv_rows(raw: bytes) -> list[tuple[int, dict[str, str]]]:
@@ -89,22 +62,6 @@ def csv_rows(raw: bytes) -> list[tuple[int, dict[str, str]]]:
         if None in row or any(v is None for v in row.values()):
             raise ValueError(f"CSV-Datensatz {index}: Spaltenanzahl stimmt nicht.")
         result.append((index, {k.strip(): v.strip() for k, v in row.items()}))
-    return result
-
-
-def load_samples(raw: bytes) -> list[dict[str, str]]:
-    result, seen = [], set()
-    for index, row in csv_rows(raw):
-        if not SAMPLE_FIELDS <= row.keys() or any(not row[k] for k in SAMPLE_FIELDS):
-            raise ValueError(f"Stichprobe, Datensatz {index}: Pflichtfelder fehlen.")
-        parse_time(row["termination_at"])
-        key = (row["employee_id"], row["system"])
-        if key in seen:
-            raise ValueError(f"Doppelte Stichprobenposition {key}.")
-        seen.add(key)
-        result.append({**row, "sample_ref": f"Stichprobe / Datensatz {index}"})
-    if not result:
-        raise ValueError("Die Stichprobe ist leer.")
     return result
 
 
@@ -133,14 +90,9 @@ def ingest(name: str, raw: bytes) -> Document:
     suffix = Path(safe_name).suffix.lower()
     if suffix == ".csv":
         doc.rows = csv_rows(raw)
-        fields = set(doc.rows[0][1]) if doc.rows else set()
-        doc.kind = "IAM_CSV" if IAM_FIELDS <= fields else "CONTEXT_CSV"
-        if doc.kind == "IAM_CSV" and any(not row["employee_id"] or not row["system"] for _, row in doc.rows):
-            raise ValueError("IAM-CSV enthält Datensätze ohne Person oder System. Identität zuerst klären.")
+        doc.kind = "CONTEXT_CSV"
         if not doc.rows:
             doc.issues.append("Leere CSV. Kein Prüfungsnachweis.")
-        elif doc.kind != "IAM_CSV":
-            doc.issues.append("Kein normalisiertes IAM-Schema. Nur Kontext, keine Fristprüfung.")
         for i, row in doc.rows:
             doc.segments[f"Datensatz {i}"] = json.dumps(row, ensure_ascii=False)
     elif suffix in TEXT_SUFFIXES:
@@ -223,7 +175,7 @@ def pdf_pages(raw: bytes) -> list[str]:
 class AuditCase:
     """A run owns immutable input snapshots, findings, mappings, trace and human review."""
 
-    def __init__(self, control: Control, samples: list[dict], documents: list[Document], input_errors=None):
+    def __init__(self, control, samples: list[dict], documents: list[Document], input_errors=None):
         if len(documents) > MAX_FILES:
             raise ValueError(f"Maximal {MAX_FILES} Evidenzdateien.")
         # No global character cap: tables are processed in full by code; the agent pages explicitly.
@@ -258,107 +210,10 @@ class AuditCase:
         return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
     def precheck(self) -> list[dict]:
-        self.log("Fristen und Evidenzlücken prüfen", "start", "rule_engine")
-        findings = []
-        c = self.control
-        for sample in self.samples:
-            emp, system = sample["employee_id"], sample["system"]
-            termination = parse_time(sample["termination_at"])
-            deadline = termination + timedelta(hours=c.max_hours)
-            base = {"employee_id": emp, "system": system, "termination_at": sample["termination_at"],
-                    "sample_ref": sample["sample_ref"], "deadline_utc": deadline.isoformat(),
-                    "status": OPEN, "reason": "", "sources": [], "elapsed_hours": None}
-            if system != c.system:
-                base.update(status=OUTSIDE, reason="Stichprobe betrifft ein anderes System als die Kontrolle.")
-            elif not parse_time(c.period_start) <= termination <= parse_time(c.period_end):
-                base.update(status=OUTSIDE, reason="Austritt liegt ausserhalb der festgelegten Prüfperiode.")
-            else:
-                records, invalid, other_system = [], [], []
-                for doc in self.documents.values():
-                    if doc.kind != "IAM_CSV":
-                        continue
-                    for index, row in doc.rows:
-                        if row["employee_id"] != emp:
-                            continue
-                        ref = {"document_id": doc.document_id, "name": doc.name,
-                               "locator": f"Datensatz {index}", "sha256": doc.sha256}
-                        if row["system"] != system:
-                            other_system.append(ref)
-                            continue
-                        base["sources"].append(ref)
-                        try:
-                            if row["status"] not in {"disabled", "active"}:
-                                raise ValueError("status muss disabled oder active sein")
-                            observed = parse_time(row["as_of"])
-                            disabled = parse_time(row["disabled_at"]) if row["disabled_at"] else None
-                            if row["status"] == "disabled" and disabled is None:
-                                raise ValueError("Deaktivierungszeit fehlt")
-                            if row["status"] == "active" and disabled is not None:
-                                raise ValueError("active und disabled_at widersprechen sich")
-                            if disabled and disabled > observed:
-                                raise ValueError("Deaktivierung liegt nach dem Exportstichtag")
-                            if observed > datetime.now(timezone.utc) + timedelta(minutes=5):
-                                raise ValueError("Exportstichtag liegt in der Zukunft")
-                            records.append((row["status"], disabled, observed))
-                        except (ValueError, TypeError) as exc:
-                            invalid.append(str(exc))
-                if self.input_errors:
-                    base["reason"] = "Nicht alle hochgeladenen Dateien konnten gelesen werden. Eingabefehler zuerst klären."
-                elif invalid:
-                    base["reason"] = "Ungültige oder unvollständige Evidenz: " + "; ".join(sorted(set(invalid)))
-                elif not records:
-                    base["reason"] = "Kein normalisierter IAM-Nachweis für Person und System vorhanden."
-                    if other_system:
-                        base["reason"] += " Es gibt Treffer ausschliesslich in anderen Systemen."
-                        base["sources"] = other_system
-                else:
-                    # Different observations are not reconciled automatically.
-                    # Repeated identical observations are allowed and remain visible as sources.
-                    unique = {(state, disabled) for state, disabled, observed in records}
-                    if len(unique) > 1:
-                        base["reason"] = "Widersprüchliche Zeitpunkte oder Status. Ursache und Historie manuell klären."
-                    else:
-                        state, disabled = next(iter(unique))
-                        as_of = max(r[2] for r in records)
-                        if state == "active":
-                            if as_of >= deadline:
-                                base.update(status=EXCEPTION, reason="Konto am oder nach dem Fristende noch aktiv laut Export.")
-                            else:
-                                base["reason"] = "Exportstichtag liegt vor Fristende. Späteren Nachweis nachfordern."
-                        elif disabled < termination:
-                            base["reason"] = "Deaktivierung vor Austritt. Plausibilität und mögliche Reaktivierung klären."
-                        else:
-                            elapsed = (disabled - termination).total_seconds() / 3600
-                            base.update(elapsed_hours=round(elapsed, 4))
-                            if disabled <= deadline:
-                                base.update(status=OK, reason=f"Dokumentierter Zeitpunkt liegt innerhalb der {c.max_hours:g}-Stunden-Demoregel.")
-                            else:
-                                base.update(status=EXCEPTION, reason=f"Dokumentierter Zeitpunkt überschreitet die {c.max_hours:g}-Stunden-Demoregel.")
-                            if len(records) > 1:
-                                base["reason"] += " Identische Mehrfachtreffer erkannt."
-            findings.append(base)
-        self.findings = findings
-        self.log("Fristen und Evidenzlücken prüfen", "complete", "rule_engine", {"positions": len(findings)})
-        return findings
+        raise NotImplementedError("Die Prüfung je Stichprobe implementiert FlexibleCase.")
 
     def draft_request(self) -> str:
-        if self.findings is None:
-            self.precheck()
-        lines = [f"ENTWURF zur fachlichen Freigabe - {self.control.control_id}",
-                 "Guten Tag", "", "Für die nachfolgenden Stichprobenpositionen benötigen wir Ergänzungen:"]
-        for f in self.findings:
-            if f["status"] in {OPEN, EXCEPTION}:
-                lines.append(f"- {f['employee_id']} / {f['system']}: {f['reason']} "
-                             "Bitte den Systemnachweis mit Person-/Konto-Zuordnung, System, "
-                             "Deaktivierungszeitpunkt inklusive Zeitzone und Exportstichtag bereitstellen "
-                             "bzw. die dokumentierte Abweichung erläutern.")
-        if not any(f["status"] in {OPEN, EXCEPTION} for f in self.findings):
-            lines.append("Keine positionsbezogene Nachforderung aus diesen Vorprüfungen.")
-        lines += ["", "Zusätzlich sind Herkunft, Vollständigkeit und Verlässlichkeit der verwendeten Exporte fachlich zu beurteilen.",
-                  "Vielen Dank. Dieser Entwurf wurde nicht versandt."]
-        self.request = "\n".join(lines)
-        self.log("Nachforderung entwerfen", "complete", "workflow")
-        return self.request
+        raise NotImplementedError("Die Nachforderung implementiert FlexibleCase.")
 
     def finish(self):
         # Mandatory workflow gates also run if the model omits them.

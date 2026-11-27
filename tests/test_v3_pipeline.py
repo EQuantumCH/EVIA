@@ -1,6 +1,5 @@
 """End-to-end tests for version 3 (free-text control, large tables, documents) without API calls."""
 import json
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -409,3 +408,26 @@ def test_sample_key_column_found_by_values_and_evidence_names():
     for hints in [(), ["S01_RV2621101_b_EarningLauf.png", "S02_RV2619237_b_EarningLauf.png"]]:
         mapping = propose_sample_mapping(table, hints)
         assert table.columns[mapping["reference_id"]] == "Vertrags-ID" and not mapping["sample_id"]
+
+
+def test_partial_evidence_differences_only_count_for_checked_fields():
+    from audit_agent.flexible import values_agree
+    from audit_agent.formula import same
+    assert values_agree("EP-RA18 – Risk Attaching kurz (18 Mt.)", "EP-RA18", "text")
+    assert not values_agree("EP-RA18", "EP-RA24", "text")
+    assert same("MAR – Marine (Transport)", "MAR") and not same("EP-PRT – Pro rata", "EP-AGR")
+    spec = {"title": "t", "objective": "x", "match_fields": ["system", "reference_id"],
+            "fields": {"pattern": {"type": "text"}, "creator": {"type": "id"}},
+            "rules": [{"id": "R1", "label": "Pattern", "op": "equals", "left": "evidence.pattern", "value": "EP-RA18"}]}
+    c = control_from_spec(spec, "x")
+    assert "pattern" in c.checked_fields() and "creator" not in c.checked_fields()
+    src = lambda n: {"name": n, "locator": "Bild"}
+    rows = [{"_source": src("a.png"), "_precision": {}, "_errors": {}, "system": "RIVA", "reference_id": "RV1",
+             "pattern": "EP-RA18 – Risk Attaching kurz", "creator": "UW-MA01"},
+            {"_source": src("b.png"), "_precision": {}, "_errors": {}, "system": "RIVA", "reference_id": "RV1",
+             "pattern": "EP-RA18", "creator": "RIVA_BATCH"}]
+    samples = [{"sample_id": "S01", "reference_id": "RV1", "user_id": "", "system": "RIVA", "event_at": None,
+                "employee_id": "", "termination_at": None, "sample_ref": "Zeile 2", "_extra": {}}]
+    case = FlexibleCase(c, samples, [], rows, [{"confirmed_by": "x", "confirmed_at": "y"}])
+    f = case.precheck()[0]
+    assert f["status"] == OK, f["reason"]

@@ -1,6 +1,12 @@
-# Update-Anleitung: Version 3.0 auf GitHub und Streamlit
+# Update-Anleitung: EVIA auf GitHub und Streamlit
 
 ## Was sich ändert
+- Neues Design: Kopfbereich, nummerierte Schritte, Fortschritt in der Seitenleiste, Kennzahlen in Kacheln,
+  Status mit Farbsymbolen, ruhiges Blau statt Rot.
+- Teilnachweise (z.B. Vertragsstamm und Earning-Lauf) gelten nicht mehr als widersprüchlich, wenn sie sich
+  nur in Feldern unterscheiden, die keine Regel braucht, oder wenn derselbe Code einmal mit Beschreibung
+  geschrieben ist («EP-RA18 – Risk Attaching kurz» = «EP-RA18»).
+- Alter Code der Version 1 (Austritte/24-Stunden-Regel) und ungenutzte Funktionen entfernt.
 - Neuer Name: **EVIA – Evidence Intelligence Agent** (für beliebige Kontrollen, nicht nur ITGC).
 - Der Agent erkennt die Art der Kontrolle: Eine Berechtigungsliste wird nur bei echten Berechtigungsprüfungen
   verlangt. Bei Konfigurations-, Stammdaten- oder Berechnungskontrollen prüft er Soll-Werte aus einer
@@ -42,15 +48,13 @@
   `generate_examples.py`. Neue Abhängigkeit: `pypdfium2` (PDF-Vorschau).
 
 ## 1. GitHub
-Variante A (empfohlen): Pull Request vom Branch `claude/project-thread-tn38zl` nach `version2`
-öffnen, prüfen und mergen.
-
-Variante B (Web-Upload): Im Branch `version2` die geänderten Dateien hochladen
-(«Add file → Upload files», Ordnerstruktur beibehalten) und die oben genannten alten Dateien löschen.
+Änderungen kommen als Pull Request in einem kurzlebigen Branch nach `main`. PR prüfen und mergen; der
+Branch wird danach automatisch gelöscht (Einstellung «Automatically delete head branches»). Dauerhaft
+bleibt nur `main`.
 
 ## 2. Streamlit Community Cloud
 1. App öffnen → «⋮» → **Settings**.
-2. Unter *General* Branch auf `version2` (bzw. den gemergten Branch) und Main file `app.py` prüfen.
+2. Unter *General* Branch `main` und Main file `app.py` prüfen.
 3. Python-Version 3.12 (unter *Advanced settings*; bei Wechsel App neu deployen).
 4. Unter **Secrets** optional hinterlegen:
    ```toml

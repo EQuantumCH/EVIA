@@ -15,14 +15,14 @@ from dotenv import load_dotenv
 
 from audit_agent.agent import run_adk
 from audit_agent.connection import describe_api_error
-from audit_agent.core import EXCEPTION, IMAGE_SUFFIXES, MAX_FILES, OK, OPEN, OUTSIDE, ingest, stamp
+from audit_agent.core import EXCEPTION, IMAGE_SUFFIXES, MAX_FILES, OK, OPEN, OUTSIDE, ingest
 from audit_agent.flexible import (OPS, OP_LABELS, ROLES, SAMPLE_TYPES, TYPES, FlexibleCase, control_from_spec,
                                   ANY_SYSTEM, SAMPLE_FIELDS, Linker, link_preview, link_summary, load_samples, pick_example,
                                   propose_sample_mapping, sample_table,
                                   evaluate_authorization, local_time, overview, person_keys, population_note,
-                                  fill_from_sample, roster_keys, rule_text)
+                                  fill_from_sample, roster_keys, rule_text, values_agree)
 from audit_agent.flexible_report import export_zip
-from audit_agent.importer import (TABLE_SUFFIXES, identity, lookup_tables, name_key, read_table, sheet_names, suggest_header_row,
+from audit_agent.importer import (TABLE_SUFFIXES, identity, lookup_tables, read_table, sheet_names, suggest_header_row,
                                   text_value)
 from audit_agent.interpret import (DOCUMENT_SUFFIXES, GeminiJSON, document_text, extract_document,
                                    heuristic_table_mapping, pdf_page_count, propose_control, propose_table_mapping,
@@ -36,11 +36,41 @@ EXAMPLE = ("Programmänderungen müssen vor der Produktivsetzung durch einen zum
 FILE_TYPES = sorted({*TABLE_SUFFIXES, *[s.lstrip(".") for s in DOCUMENT_SUFFIXES]})
 ZONES = ["Europe/Zurich", "UTC", "Europe/Berlin", "Europe/London", "America/New_York", "Asia/Singapore"]
 STATUS_LABELS = {OK: "Kriterien erfüllt", EXCEPTION: "Ausnahme", OPEN: "Offen", OUTSIDE: "Ausserhalb Scope"}
+STATUS_ICONS = {OK: "🟢", EXCEPTION: "🔴", OPEN: "🟡", OUTSIDE: "⚪"}
+STEPS = ["Kontrolle beschreiben", "Stichprobe und Nachweise hochladen", "Nachweise erkennen und zuordnen",
+         "Verknüpfung prüfen und starten", "Ergebnis und Review"]
+CSS = """
+<style>
+.block-container {padding-top: 3.6rem; max-width: 1400px;}
+h1, h2, h3 {letter-spacing: -0.01em;}
+.evia-hero {display: flex; gap: 1.1rem; align-items: center; padding: 1.3rem 1.5rem; margin-bottom: 1.2rem;
+  border-radius: 14px; background: linear-gradient(120deg, #0F2A4A 0%, #1E5BB8 100%); color: #fff;}
+.evia-logo {flex: 0 0 auto; width: 56px; height: 56px; border-radius: 14px; background: rgba(255,255,255,.14);
+  display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.15rem; letter-spacing: .04em;}
+.evia-hero h1 {color: #fff; font-size: 1.75rem; margin: 0; padding: 0; line-height: 1.25;}
+.evia-hero p {margin: .35rem 0 0; color: rgba(255,255,255,.85); font-size: .95rem; max-width: 900px;}
+.evia-step {display: flex; align-items: center; gap: .7rem; margin: 2.2rem 0 .6rem; padding-bottom: .5rem;
+  border-bottom: 1px solid rgba(30,91,184,.18);}
+.evia-step .num {flex: 0 0 auto; width: 32px; height: 32px; border-radius: 50%; background: #1E5BB8; color: #fff;
+  display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .95rem;}
+.evia-step .title {font-size: 1.3rem; font-weight: 650; color: inherit;}
+.evia-flow {list-style: none; padding: 0; margin: .3rem 0 1rem;}
+.evia-flow li {display: flex; align-items: center; gap: .55rem; padding: .3rem 0; font-size: .9rem; opacity: .55;}
+.evia-flow li .dot {width: 22px; height: 22px; border-radius: 50%; border: 2px solid #1E5BB8; display: flex;
+  align-items: center; justify-content: center; font-size: .72rem; font-weight: 700; color: #1E5BB8;}
+.evia-flow li.done, .evia-flow li.now {opacity: 1;}
+.evia-flow li.done .dot {background: #1E5BB8; color: #fff;}
+.evia-flow li.now {font-weight: 650;}
+.evia-flow li.now .dot {box-shadow: 0 0 0 4px rgba(30,91,184,.18);}
+[data-testid="stMetric"] {background: rgba(30,91,184,.04);}
+</style>
+"""
 
 st.set_page_config(page_title="EVIA · Evidence Intelligence Agent", page_icon=str(Path(__file__).parent / "assets" / "icon.png"), layout="wide")
 ss = st.session_state
 ss.setdefault("analysis", {})
 ss.setdefault("spec_version", 0)
+st.markdown(CSS, unsafe_allow_html=True)
 
 
 def confirm_gate(key, text, button_label, hint=""):
@@ -136,8 +166,8 @@ with st.sidebar:
     model = os.getenv("GEMINI_MODEL", "gemini-flash-latest").strip() or "gemini-flash-latest"
     st.caption(f"Modell: {model}")
     st.divider()
-    st.markdown("**Ablauf**\n1. Kontrolle beschreiben\n2. Kriterien bestätigen\n3. Dateien hochladen\n"
-                "4. Erkennung und Zuordnung prüfen\n5. Verknüpfung bestätigen und Prüfung starten")
+    st.markdown("**Ablauf**")
+    flow_box = st.empty()
     if st.button("Neue Prüfung (alles zurücksetzen)"):
         for k in list(ss.keys()):
             if k != "api_key":
@@ -146,12 +176,23 @@ with st.sidebar:
 
 llm = GeminiJSON(api_key, model) if api_key.strip() else None
 
-st.title("EVIA – Evidence Intelligence Agent")
-st.caption("Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
-           "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.")
+
+def step(n):
+    """Step heading in the page and progress in the sidebar (earlier steps done, this one current)."""
+    st.markdown(f'<div class="evia-step"><span class="num">{n}</span><span class="title">{STEPS[n - 1]}</span></div>',
+                unsafe_allow_html=True)
+    items = "".join(f'<li class="{"done" if i < n else "now" if i == n else ""}"><span class="dot">{"✓" if i < n else i}</span>{t}</li>'
+                    for i, t in enumerate(STEPS, 1))
+    flow_box.markdown(f'<ul class="evia-flow">{items}</ul>', unsafe_allow_html=True)
+
+
+st.markdown('<div class="evia-hero"><div class="evia-logo">EVIA</div><div><h1>EVIA – Evidence Intelligence Agent</h1>'
+            "<p>Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
+            "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.</p></div></div>",
+            unsafe_allow_html=True)
 
 # ------------------------------------------------------------------ 1. control
-st.subheader("1 · Kontrolle beschreiben")
+step(1)
 description = st.text_area("Kontrollbeschreibung und Prüfanforderungen (natürliche Sprache)", key="description",
                            height=110, placeholder=EXAMPLE)
 reference_uploads = st.file_uploader("Richtlinie, Standard oder Referenztabelle zur Kontrolle (optional, z.B. Fristen je Priorität, "
@@ -384,7 +425,7 @@ st.markdown("\n".join(lines))
 criteria_ok = confirm_gate("criteria_ok_" + control.digest()[:16], "Ich habe die Interpretation geprüft und die Prüfkriterien stimmen.", "Prüfkriterien bestätigen")
 
 # ------------------------------------------------------------------ 2. uploads
-st.subheader("2 · Stichprobe und Nachweise hochladen")
+step(2)
 u1, u2 = st.columns(2)
 with u1:
     sample_upload = st.file_uploader("Interne Stichprobe (CSV oder Excel)", type=["csv", "xlsx"], key="samples")
@@ -453,7 +494,7 @@ with st.expander(f"Interne Stichprobe · {len(samples)} Positionen"):
                   for s_ in samples], hide_index=True, width="stretch")
 
 # ------------------------------------------------------------------ 3. recognition & mapping
-st.subheader("3 · Nachweise erkennen und dem Prüfschema zuordnen")
+step(3)
 documents_to_read = [(n, r) for n, r in customer_files if "." + suffix(n) in DOCUMENT_SUFFIXES]
 tables = [(n, r) for n, r in customer_files if suffix(n) in TABLE_SUFFIXES]
 akey = lambda name, raw: sha(raw) + "|" + control.digest()[:16] + "|" + name
@@ -773,12 +814,16 @@ def merge_rows(rows, control):
         return None
     merged = {"_source": rows[0]["_source"], "_sources": [r["_source"] for r in rows], "_errors": {}, "_precision": {},
               "_alias": {}, "_conflicts": []}
+    checked = control.checked_fields()
     for r in rows:
         for k, v in r.items():
             if k.startswith("_"):
                 continue
-            if v is not None and merged.get(k) is not None and identity(merged[k], control.id_case_sensitive) != identity(v, control.id_case_sensitive):
-                merged["_conflicts"].append(k)
+            if v is not None and merged.get(k) is not None:
+                kind = control.fields.get(k, {}).get("type", "text")
+                if not values_agree(merged[k], v, kind, control.id_case_sensitive) and k in checked:
+                    merged["_conflicts"].append(k)
+                continue  # same meaning or not used by any criterion: keep the first value
             if v is not None or k not in merged:
                 merged[k] = v if v is not None else merged.get(k)
                 if k in r.get("_precision", {}):
@@ -894,14 +939,14 @@ with example_box.container(border=True):
         "Beispiel bestätigen")
 
 # ------------------------------------------------------------------ 4. linking & start
-st.subheader("4 · Übersicht der Verknüpfung und Prüfung starten")
+step(4)
 preview, unlinked = link_preview(control, samples, records, pop_records)
 counts = Counter("ok" if p["Hinweis"] == "Genau ein Treffer" or p["Hinweis"].endswith("verschiedenen Dateien (zusammengeführt)") else "none" if not p["Treffer"] else "check" for p in preview)
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Eindeutig verknüpft", counts["ok"])
-m2.metric("Mehrere / zu klären", counts["check"])
-m3.metric("Ohne Nachweis", counts["none"])
-m4.metric("Nachweiszeilen ohne Sample", f"{unlinked:,}".replace(",", "'"))
+m1.metric("Eindeutig verknüpft", counts["ok"], border=True)
+m2.metric("Mehrere / zu klären", counts["check"], border=True)
+m3.metric("Ohne Nachweis", counts["none"], border=True)
+m4.metric("Nachweiszeilen ohne Sample", f"{unlinked:,}".replace(",", "'"), border=True)
 st.dataframe(preview, hide_index=True, width="stretch")
 st.caption(f"{len(records):,} vereinheitlichte Nachweiszeilen vollständig berücksichtigt".replace(",", "'") +
            (f" · Berechtigungsliste: {len(roster)} Zeilen" if roster is not None else "") +
@@ -948,20 +993,20 @@ if not case or ss.get("result_key") != fingerprint:
     st.stop()
 
 # ------------------------------------------------------------------ 5. results
-st.subheader("5 · Ergebnis und Review")
+step(5)
 if case.agent_error:
     st.warning(case.agent_error + " Die regelbasierten Ergebnisse sind davon nicht betroffen und separat zu beurteilen.")
 else:
     st.success("Prüflauf abgeschlossen. Begründungen und Nachforderung fachlich prüfen.")
 counts = Counter(f["status"] for f in case.findings)
 for col, status in zip(st.columns(4), [OK, EXCEPTION, OPEN, OUTSIDE]):
-    col.metric(STATUS_LABELS[status], counts[status])
+    col.metric(f"{STATUS_ICONS[status]} {STATUS_LABELS[status]}", counts[status], border=True)
 st.caption(f"Automatische Bearbeitung: {case.analysis_seconds:.1f} s; menschliche Bestätigungen und Review nicht enthalten.")
 tabs = st.tabs(["Ergebnisse je Stichprobe", "Nachforderung (E-Mail)", "Review und Export", "Ablaufprotokoll"])
 with tabs[0]:
     st.markdown("**Zusammenfassung**")
     st.markdown(overview(case.findings, control))
-    st.dataframe([{"Sample": f["sample_id"], "Vorgang": f["reference_id"] or f["user_id"], "Status": STATUS_LABELS.get(f["status"], f["status"]),
+    st.dataframe([{"Sample": f["sample_id"], "Vorgang": f["reference_id"] or f["user_id"], "Status": f'{STATUS_ICONS.get(f["status"], "")} {STATUS_LABELS.get(f["status"], f["status"])}',
                    "Begründung": f.get("summary", f["reason"]),
                    "Nachweis": "; ".join(dict.fromkeys(s["name"] for s in f["sources"]))} for f in case.findings],
                  hide_index=True, width="stretch",
@@ -1001,6 +1046,6 @@ with tabs[2]:
         except ValueError as exc:
             st.error(str(exc))
     st.download_button("Arbeitspapier, Importprotokoll und Ergebnisse herunterladen (ZIP)", export_zip(case),
-                       file_name=f"ITGC_{case.run_id[:8]}.zip", mime="application/zip")
+                       file_name=f"EVIA_{case.run_id[:8]}.zip", mime="application/zip")
 with tabs[3]:
     st.dataframe(case.events, hide_index=True, width="stretch")

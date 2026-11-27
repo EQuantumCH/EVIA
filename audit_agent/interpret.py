@@ -16,7 +16,7 @@ import unicodedata
 from typing import Callable
 
 from .core import pdf_pages, text_lines, IMAGE_SUFFIXES
-from .flexible import BASE_FIELDS, ROSTER_FIELDS, OP_LABELS, SAMPLE_COLUMNS, TYPES
+from .flexible import ROSTER_FIELDS, OP_LABELS, SAMPLE_COLUMNS, TYPES
 from .importer import RawTable, name_key, suggest_columns, text_value
 
 LLM = Callable[..., dict]

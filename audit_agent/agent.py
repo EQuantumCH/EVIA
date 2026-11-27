@@ -87,11 +87,3 @@ async def run_adk(case: AuditCase, model: str, api_key: str, llm=None, timeout: 
         case.finish()
     return case
 
-
-def run_offline(case: AuditCase) -> AuditCase:
-    case.mode = "offline"
-    case.precheck()
-    case.draft_request()
-    case.narrative = "Regelbasierte Vorprüfung ohne Sprachmodell. Semantische Evidenzzuordnungen sind in diesem Modus manuell vorzunehmen."
-    case.finish()
-    return case
