@@ -350,3 +350,62 @@ def test_category_values_in_any_spelling():
     named = ["P1 Critical", "P2 High", "P3 Medium", "P4 Low"]
     assert match_category("High", named) == "P2 High" and match_category("3 - Medium", named) == "P3 Medium"
     assert match_category("Medium", ["Low", "Medium", "High"]) == "Medium"
+
+
+def test_formula_months_days_lookup_and_condition():
+    from datetime import date
+    from audit_agent.formula import Formula, FormulaError, days, months
+    assert months(date(2026, 7, 1), date(2026, 9, 30)) == 3 and months(date(2026, 11, 1), date(2026, 9, 30)) == 0
+    assert days(date(2026, 5, 1), date(2026, 9, 30)) == 153 and days(date(2026, 11, 1), date(2026, 9, 30)) == 0
+    tables = [{"name": "policy.xlsx / Mapping", "columns": ["LoB", "Basis", "Soll"],
+               "rows": [{"_row": 2, "LoB": "AGR", "Basis": "LOD", "Soll": "EP-AGR"}, {"_row": 3, "LoB": "MAR", "Basis": "RAD", "Soll": "EP-RA18"}]},
+              {"name": "policy.xlsx / Kumuliert", "columns": ["Pattern", "t", "Anteil"],
+               "rows": [{"_row": 2, "Pattern": "EP-RA18", "t": 3, "Anteil": 0.0625}]}]
+    values = {"lob": "MAR", "basis": "RAD", "start": date(2026, 7, 1), "stichtag": date(2026, 9, 30)}
+    f = Formula("1 if (p := lookup('Soll', 'LoB', lob, 'Basis', basis)) == 'X' else lookup('Anteil', 'Pattern', p, 't', months(start, stichtag))")
+    assert f.evaluate(values.get, tables) == 0.0625 and len(f.sources) == 2
+    assert Formula("override == 'J'").evaluate(lambda n: None, [], lenient=True) is False
+    assert Formula("override not in ('J', 'Ja')").evaluate(lambda n: None, [], lenient=True) is True
+    for bad in ["__import__('os')", "x.y", "open('f')", "[i for i in x]"]:
+        with pytest.raises(FormulaError):
+            Formula(bad)
+
+
+def test_lookup_and_calc_rules_with_sample_values_and_conditions():
+    from audit_agent.flexible import evaluate_rule, fill_from_sample
+    spec = {"title": "Pattern", "objective": "x", "match_fields": ["system", "reference_id"],
+            "fields": {"pattern": {"type": "text"}, "override": {"type": "text"}, "lob_code": {"type": "text", "aliases": ["LoB Code"]},
+                       "share": {"type": "number", "aliases": ["Earned Anteil"]}},
+            "rules": [{"id": "R1", "label": "Soll-Pattern", "op": "lookup", "left": "evidence.pattern", "keys": {"LoB": "lob_code"},
+                       "result": "Soll", "when": "override not in ('J')"},
+                      {"id": "R2", "label": "Genehmigt", "op": "lookup", "keys": {"Vertrag": "evidence.reference_id", "Status": "Genehmigt"},
+                       "when": "override == 'J'"},
+                      {"id": "R3", "label": "Anteil", "op": "calc", "left": "evidence.share", "expr": "lookup('Anteil', 'LoB', lob_code)"}]}
+    c = control_from_spec(spec, "x")
+    assert c.rules[0]["keys"] == {"LoB": "evidence.lob_code"} and not c.manual_checks
+    tables = [{"name": "Mapping", "columns": ["LoB", "Soll", "Anteil"], "rows": [{"_row": 2, "LoB": "AGR", "Soll": "EP-AGR", "Anteil": 0.34}]},
+              {"name": "AER", "columns": ["Vertrag", "Status"], "rows": [{"_row": 2, "Vertrag": "RV1", "Status": "Abgelehnt"}]}]
+    sample = {"sample_id": "S01", "reference_id": "RV1", "_extra": {"LoB Code": "AGR", "Earned Anteil": "34.0000%"}}
+    rec = fill_from_sample({"_precision": {}, "_errors": {}, "reference_id": "RV1", "pattern": "EP-PRT", "share": None}, sample, c)
+    assert rec["lob_code"] == "AGR" and rec["share"] == "0.340000" and rec["_from_sample"]["lob_code"] == "LoB Code"
+    r1, r2, r3 = (evaluate_rule(r, c, sample, rec, tables=tables) for r in c.rules)
+    assert r1["status"] == EXCEPTION and "EP-PRT statt EP-AGR" in r1["short"]
+    assert r2["status"] == OK and r2.get("not_applicable")
+    assert r3["status"] == OK
+    rec["override"] = "J"
+    assert evaluate_rule(c.rules[1], c, sample, rec, tables=tables)["status"] == EXCEPTION  # only a rejected entry
+    assert evaluate_rule(c.rules[0], c, sample, rec, tables=tables).get("not_applicable")
+    rec["share"] = "41.9178"  # percent notation, wrong value
+    assert evaluate_rule(c.rules[2], c, sample, rec, tables=tables)["status"] == EXCEPTION
+    rec["share"] = "34.0000"
+    assert evaluate_rule(c.rules[2], c, sample, rec, tables=[])["status"] == OPEN  # no reference table
+
+
+def test_sample_key_column_found_by_values_and_evidence_names():
+    from audit_agent.flexible import propose_sample_mapping, sample_table
+    raw = ("Vertrags-ID;Line of Business;Underwriting Year;GWP\nRV2621101;Marine (Transport);2026;1’073’700.00\n"
+           "RV2619237;Property (Sach);2026;1’814’000.00\n").encode()
+    table = sample_table(raw, "Stichprobe.csv")
+    for hints in [(), ["S01_RV2621101_b_EarningLauf.png", "S02_RV2619237_b_EarningLauf.png"]]:
+        mapping = propose_sample_mapping(table, hints)
+        assert table.columns[mapping["reference_id"]] == "Vertrags-ID" and not mapping["sample_id"]

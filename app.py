@@ -1,4 +1,4 @@
-"""ITGC Evidence Agent 3.0: control in free text, AI-proposed criteria, human confirmation."""
+"""Tickmark – Audit Evidence Agent: control in free text, AI-proposed criteria, human confirmation."""
 from __future__ import annotations
 
 import asyncio
@@ -20,9 +20,10 @@ from audit_agent.flexible import (OPS, OP_LABELS, ROLES, SAMPLE_TYPES, TYPES, Fl
                                   ANY_SYSTEM, SAMPLE_FIELDS, Linker, link_preview, link_summary, load_samples, pick_example,
                                   propose_sample_mapping, sample_table,
                                   evaluate_authorization, local_time, overview, person_keys, population_note,
-                                  roster_keys, rule_text)
+                                  fill_from_sample, roster_keys, rule_text)
 from audit_agent.flexible_report import export_zip
-from audit_agent.importer import TABLE_SUFFIXES, identity, name_key, read_table, sheet_names, suggest_header_row, text_value
+from audit_agent.importer import (TABLE_SUFFIXES, identity, lookup_tables, name_key, read_table, sheet_names, suggest_header_row,
+                                  text_value)
 from audit_agent.interpret import (DOCUMENT_SUFFIXES, GeminiJSON, document_text, extract_document,
                                    heuristic_table_mapping, pdf_page_count, propose_control, propose_table_mapping,
                                    render_preview, schema_for)
@@ -36,7 +37,7 @@ FILE_TYPES = sorted({*TABLE_SUFFIXES, *[s.lstrip(".") for s in DOCUMENT_SUFFIXES
 ZONES = ["Europe/Zurich", "UTC", "Europe/Berlin", "Europe/London", "America/New_York", "Asia/Singapore"]
 STATUS_LABELS = {OK: "Kriterien erfüllt", EXCEPTION: "Ausnahme", OPEN: "Offen", OUTSIDE: "Ausserhalb Scope"}
 
-st.set_page_config(page_title="ITGC Evidence Agent 3.0", page_icon=str(Path(__file__).parent / "assets" / "icon.png"), layout="wide")
+st.set_page_config(page_title="Tickmark · Audit Evidence Agent", page_icon=str(Path(__file__).parent / "assets" / "icon.png"), layout="wide")
 ss = st.session_state
 ss.setdefault("analysis", {})
 ss.setdefault("spec_version", 0)
@@ -98,6 +99,18 @@ def cached_pages(raw):
     return pdf_page_count(raw)
 
 
+@st.cache_data(show_spinner=False, max_entries=64)
+def cached_lookup_tables(name, raw):
+    return lookup_tables(name, raw)
+
+
+def table_text(t, limit=80):
+    """Reference table as text for the language model (header plus the first rows)."""
+    rows = [" | ".join(t["columns"])] + [" | ".join(text_value(r.get(c)) for c in t["columns"]) for r in t["rows"][:limit]]
+    more = f"\n… {len(t['rows']) - limit} weitere Zeilen" if len(t["rows"]) > limit else ""
+    return f"Tabelle «{t['name']}» ({len(t['rows'])} Zeilen):\n" + "\n".join(rows) + more
+
+
 def suffix(name: str) -> str:
     return name.rsplit(".", 1)[-1].lower() if "." in name else ""
 
@@ -133,7 +146,8 @@ with st.sidebar:
 
 llm = GeminiJSON(api_key, model) if api_key.strip() else None
 
-st.title("ITGC Evidence Agent 3.0")
+st.title("Tickmark")
+st.markdown("**Audit Evidence Agent für beliebige Kontrollen** · ITGC, Applikations- und Business-Kontrollen")
 st.caption("Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
            "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.")
 
@@ -141,12 +155,19 @@ st.caption("Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, li
 st.subheader("1 · Kontrolle beschreiben")
 description = st.text_area("Kontrollbeschreibung und Prüfanforderungen (natürliche Sprache)", key="description",
                            height=110, placeholder=EXAMPLE)
-reference_uploads = st.file_uploader("Richtlinie oder Standard zur Kontrolle (optional, z.B. Fristen je Priorität)",
-                                     type=["pdf", "txt", "md", "docx"], accept_multiple_files=True, key="reference_docs")
+reference_uploads = st.file_uploader("Richtlinie, Standard oder Referenztabelle zur Kontrolle (optional, z.B. Fristen je Priorität, "
+                                     "Mapping-Matrix, Berechnungstabellen)",
+                                     type=["pdf", "txt", "md", "docx", "xlsx", "csv"], accept_multiple_files=True, key="reference_docs")
 reference = ""
+ref_tables = []
 for ref_file in reference_uploads or []:
     try:
-        lines = [t for _, t in document_text(ref_file.name, ref_file.getvalue())]
+        if suffix(ref_file.name) in TABLE_SUFFIXES:
+            tables_ = cached_lookup_tables(ref_file.name, ref_file.getvalue())
+            ref_tables += tables_
+            lines = [table_text(t) for t in tables_]
+        else:
+            lines = [t for _, t in document_text(ref_file.name, ref_file.getvalue())]
     except Exception:
         lines = []
     if lines:
@@ -226,9 +247,12 @@ for r in spec.get("rules", []):
                       "Konstante": json.dumps(value, ensure_ascii=False) if value != "" else "",
                       "Zeitpunkt": r.get("at", ""), "Rollen": ", ".join(r.get("roles", [])),
                       "Max. Stunden": r.get("max"), "Kategorie": r.get("by", ""),
-                      "Fristen": format_deadlines(r.get("deadlines")), "Herleitung": r.get("source_text", "")})
+                      "Fristen": format_deadlines(r.get("deadlines")), "Bedingung": r.get("when", ""),
+                      "Formel / Nachschlagen": r.get("expr", "") if r.get("op") == "calc" else json.dumps(
+                          {k: r[k] for k in ["keys", "result"] if k in r}, ensure_ascii=False) if r.get("op") == "lookup" else "",
+                      "Herleitung": r.get("source_text", "")})
 rules_df = st.data_editor(
-    pd.DataFrame(rule_rows, columns=["aktiv", "id", "Prüfkriterium", "op", "Feld", "Vergleichsfeld", "Konstante", "Zeitpunkt", "Rollen", "Max. Stunden", "Kategorie", "Fristen", "Herleitung"]),
+    pd.DataFrame(rule_rows, columns=["aktiv", "id", "Prüfkriterium", "op", "Feld", "Vergleichsfeld", "Konstante", "Zeitpunkt", "Rollen", "Max. Stunden", "Kategorie", "Fristen", "Bedingung", "Formel / Nachschlagen", "Herleitung"]),
     key=f"rules_{v}", num_rows="dynamic", hide_index=True, width="stretch",
     column_config={
         "aktiv": st.column_config.CheckboxColumn(default=True),
@@ -239,6 +263,9 @@ rules_df = st.data_editor(
         "Rollen": st.column_config.TextColumn(help="Nur für authorized_at; kommagetrennte Rollenbegriffe"),
         "Kategorie": st.column_config.SelectboxColumn(options=refs, help="Nur für within_deadline: Feld mit der Kategorie, z.B. Priorität"),
         "Fristen": st.column_config.TextColumn(help="Nur für within_deadline, z.B. P1: 4 h; P2: 24 h; P3: 3 AT; P4: 5 AT (h = Stunden, T = Kalendertage, AT = Arbeitstage)"),
+        "Bedingung": st.column_config.TextColumn(help="Optional: Regel gilt nur, wenn die Bedingung zutrifft, z.B. override == 'J'"),
+        "Formel / Nachschlagen": st.column_config.TextColumn(help="calc: Formel, z.B. days(inception, stichtag) / days(inception, expiry); "
+                                                                   "lookup: {\"keys\": {\"Spalte\": \"evidence.feld\"}, \"result\": \"Spalte\"}"),
         "Herleitung": st.column_config.TextColumn(disabled=True)})
 
 with st.expander("Internes Prüfschema (Zielfelder für Kundennachweise) und Zuordnungsschlüssel"):
@@ -306,10 +333,20 @@ def edited_spec():
             rule["by"] = row["Kategorie"]
         if str(row.get("Fristen", "")).strip():
             rule["deadlines"] = parse_deadlines(row["Fristen"])
+        if str(row.get("Bedingung", "")).strip():
+            rule["when"] = str(row["Bedingung"]).strip()
+        formula_text = str(row.get("Formel / Nachschlagen", "")).strip()
+        if formula_text and rule["op"] == "calc":
+            rule["expr"] = formula_text
+        elif formula_text and rule["op"] == "lookup":
+            try:
+                rule.update({k: v for k, v in json.loads(formula_text).items() if k in {"keys", "result"}})
+            except (json.JSONDecodeError, AttributeError):
+                rule["keys"] = formula_text  # stays visible as a manual check with the reason
         if row.get("Herleitung"):
             rule["source_text"] = row["Herleitung"]
         original = next((r for r in spec.get("rules", []) if r.get("id") == rule["id"]), {})
-        for keep in ["min", "missing", "granularity", "on_failure", "defer_failure_until"]:
+        for keep in ["min", "missing", "granularity", "on_failure", "defer_failure_until", "table", "tolerance"]:
             if keep in original:
                 rule[keep] = original[keep]
         rules.append(rule)
@@ -370,6 +407,12 @@ customer_files = [(f.name, f.getvalue()) for f in customer_uploads]
 context_files = [(f.name, f.getvalue()) for f in (context_uploads or [])]
 customer_files += [(n, r) for n, r in context_files if suffix(n) in TABLE_SUFFIXES and (n, r) not in customer_files]
 context_files = [(n, r) for n, r in context_files if suffix(n) not in TABLE_SUFFIXES]
+for n_, r_ in customer_files:
+    if suffix(n_) in TABLE_SUFFIXES:
+        try:
+            ref_tables += cached_lookup_tables(n_, r_)
+        except Exception:
+            pass  # errors of evidence tables are shown with the table itself
 if len(customer_files) + len(context_files) > MAX_FILES:
     st.error(f"Maximal {MAX_FILES} Dateien pro Lauf.")
     st.stop()
@@ -379,8 +422,9 @@ try:
 except (ValueError, TypeError, KeyError) as exc:
     st.error("Stichprobe nicht lesbar: " + str(exc))
     st.stop()
-sproposal = propose_sample_mapping(stable)
-skey = sha(sample_raw)[:10]
+hint_names = [n for n, _ in customer_files] + [n for n, _ in context_files]
+sproposal = propose_sample_mapping(stable, hint_names)
+skey = sha(sample_raw + json.dumps(sproposal).encode())[:10]
 needed = [k for k in control.match_fields if k != "system"]
 with st.expander("Stichprobe: Spaltenzuordnung (automatisch erkannt, bei Bedarf anpassen)",
                  expanded=any(not sproposal.get(k) for k in needed)):
@@ -773,6 +817,10 @@ with example_box.container(border=True):
             alias = ev_row.get("_alias") or {}
             kv([[k, (text_value(v) + (f" ({alias[k]})" if k in alias else "")) if v is not None else ("⚠ " + ev_row["_errors"][k] if k in ev_row["_errors"] else "")]
                 for k, v in ev_row.items() if not k.startswith("_") and (v is not None or k in ev_row["_errors"])])
+            filled = fill_from_sample({k: v for k, v in ev_row.items() if not k.startswith("_") or k in {"_errors", "_precision"}}, sample, control)
+            if filled.get("_from_sample"):
+                st.caption("Nicht im Nachweis, aus der Stichprobe übernommen: " + ", ".join(
+                    f"{f} = {text_value(filled[f])} (Spalte «{c}»)" for f, c in filled["_from_sample"].items()))
         else:
             st.warning(link_summary(ev_link) + ". Bitte ein anderes Beispiel wählen.")
     with x3:
@@ -781,7 +829,10 @@ with example_box.container(border=True):
         for rule in [r for r in control.rules if r["op"] == "authorized_at"]:
             shown = True
             if roster is None:
-                st.warning("Berechtigungsliste: nicht hochgeladen.")
+                if rule.get("when"):
+                    st.caption(f"Berechtigungsliste: nur nötig, wenn {rule['when']}.")
+                else:
+                    st.warning("Berechtigungsliste: nicht hochgeladen.")
                 continue
             if not ev_row:
                 continue
@@ -814,6 +865,10 @@ with example_box.container(border=True):
         if context_names:
             shown = True
             st.caption("Als Kontext berücksichtigt: " + ", ".join(context_names))
+        used_tables = [r for r in control.rules if r["op"] in {"lookup", "calc"}]
+        if used_tables and ref_tables:
+            shown = True
+            st.caption("Referenztabellen für Soll-Werte und Nachrechnung: " + ", ".join(dict.fromkeys(t["name"].split(" / ")[0] for t in ref_tables)))
         if not shown:
             st.info("Keine weiteren Unterlagen hochgeladen.")
     keyrows = []
@@ -852,9 +907,18 @@ st.dataframe(preview, hide_index=True, width="stretch")
 st.caption(f"{len(records):,} vereinheitlichte Nachweiszeilen vollständig berücksichtigt".replace(",", "'") +
            (f" · Berechtigungsliste: {len(roster)} Zeilen" if roster is not None else "") +
            ". Fehlende, mehrdeutige oder widersprüchliche Treffer bleiben in der Prüfung offen.")
-if control.uses_roster() and roster is None:
-    st.error("Keine Berechtigungsliste hochgeladen bzw. zugeordnet: Das Kriterium «zum Zeitpunkt berechtigt» bleibt bei allen Samples offen. "
-             "Liste mit Person, Rolle, gültig ab/bis unter «Weitere Unterlagen» hochladen. Ist sie schon hochgeladen, in Schritt 3 «Alle Dateien einzeln anzeigen» öffnen und bei der Datei die Rolle «Berechtigungsliste» wählen.")
+auth_rules = [r for r in control.rules if r["op"] == "authorized_at"]
+if auth_rules and roster is None:
+    conditional = all(r.get("when") for r in auth_rules)
+    (st.warning if conditional else st.error)(
+        "Keine Berechtigungsliste hochgeladen bzw. zugeordnet: Das Kriterium «zum Zeitpunkt berechtigt» bleibt "
+        + ("bei den Positionen offen, für die es gilt (" + "; ".join(r["when"] for r in auth_rules) + ")" if conditional else "bei allen Samples offen")
+        + ". Liste mit Person, Rolle, gültig ab/bis unter «Weitere Unterlagen» hochladen. Ist sie schon hochgeladen, in Schritt 3 "
+        "«Alle Dateien einzeln anzeigen» öffnen und bei der Datei die Rolle «Berechtigungsliste» wählen.")
+needed_cols = sorted({c for r in control.rules if r["op"] == "lookup" for c in [*r["keys"], r.get("result", "")] if c})
+if needed_cols and not ref_tables:
+    st.warning("Für die Soll-Werte (Nachschlagen) ist keine Referenztabelle hochgeladen. Tabelle (z.B. Richtlinie als Excel) in Schritt 1 "
+               "oder unter «Weitere Unterlagen» hochladen; sonst bleiben diese Kriterien offen.")
 reviewer = st.text_input("Name der prüfenden Person", key="reviewer")
 fingerprint = sha(json.dumps({"c": control.digest(), "s": sha(sample_raw), "r": receipts}, sort_keys=True, default=str).encode())[:16]
 if not example_ok:
@@ -865,7 +929,7 @@ if start:
     try:
         confirmed = [{**r, "confirmation": f"Am Beispiel {example_id} bestätigt (Stichprobe/Population/Nachweis)"} for r in receipts]
         case = FlexibleCase(control, samples, documents, records, confirm(confirmed, reviewer), input_errors,
-                            roster=roster, population=pop_records)
+                            roster=roster, population=pop_records, tables=ref_tables)
     except (ValueError, TypeError) as exc:
         st.error(str(exc))
         st.stop()

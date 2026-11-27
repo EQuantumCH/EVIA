@@ -1,4 +1,7 @@
-# ITGC Evidence Agent 3.0
+# Tickmark – Audit Evidence Agent
+
+Tickmark prüft Nachweise zu beliebigen Kontrollen (ITGC, Applikations- und Business-Kontrollen,
+z.B. Aktuariat oder Finanzen). Der Name verweist auf die Prüfzeichen (Tick Marks) in Arbeitspapieren.
 
 Lehrprototyp (DIP, Gruppe 2) mit synthetischen Daten. Das Audit-Team beschreibt eine Kontrolle in
 natürlicher Sprache, lädt die interne Stichprobe und beliebige Kundennachweise hoch. Die KI (Gemini)
@@ -10,7 +13,8 @@ Kriterien je Stichprobenposition; das Audit-Team bestätigt jeden Schritt und en
    Prüfschema und ausführbare Regeln ab. Nicht eindeutige oder technisch nicht unterstützte
    Anforderungen erscheinen als **offene manuelle Prüfpunkte**. Korrektur in der Tabelle oder in Worten,
    dann bestätigen.
-   Optional eine Richtlinie bzw. einen Standard (PDF/Text) hochladen, z.B. mit Fristen je Priorität.
+   Optional eine Richtlinie, einen Standard oder eine Referenztabelle (PDF/Text/Excel/CSV) hochladen, z.B. mit
+   Fristen je Priorität, einer Mapping-Matrix oder Berechnungstabellen.
 2. **Hochladen**: Stichprobe (CSV/Excel mit beliebigen Spaltennamen; Vorgangs-ID, Benutzer, System und
    Zeitpunkt werden erkannt und können in «Stichprobe: Spaltenzuordnung» korrigiert werden),
    Kundennachweise (Excel, CSV, PDF mit Text oder Scan, PNG/JPG-Screenshots, TXT/MD/DOCX); Population, Berechtigungsliste und Richtlinien unter «Weitere Unterlagen».
@@ -27,8 +31,13 @@ Kriterien je Stichprobenposition; das Audit-Team bestätigt jeden Schritt und en
    Manuelle Prüfpunkte (nicht automatisierbar) werden auf Kontrollebene gelistet und nachgefordert,
    sie verändern den Sample-Status nicht.
 
-Unterstützte Regeltypen: Wert vorhanden, Vergleiche, Listen, Zeitreihenfolge, Frist in Stunden und
-**Berechtigung zum Zeitpunkt** (`authorized_at`, gegen eine Rollenliste mit Gültigkeiten).
+Unterstützte Regeltypen: Wert vorhanden, Vergleiche, Listen, Zeitreihenfolge, Frist in Stunden,
+Frist je Kategorie, **Berechtigung zum Zeitpunkt** (`authorized_at`, gegen eine Rollenliste mit Gültigkeiten;
+nur bei echten Berechtigungsprüfungen), **Soll-Wert aus Referenztabelle** (`lookup`, z.B. Mapping-Matrix
+einer Richtlinie oder Genehmigung im Register) und **Nachrechnung** (`calc`, sichere Formelsprache mit
+`months`, `days`, `lookup`, ohne `eval`). Jede Regel kann eine Bedingung (`when`) haben, z.B. nur bei Override.
+Werte, die nicht im Nachweis stehen, aber in der Stichprobe (z.B. Sparte, Stichtag), werden aus der
+gleichnamigen Stichprobenspalte übernommen und als solche ausgewiesen.
 
 ## Lokal starten
 ```bash

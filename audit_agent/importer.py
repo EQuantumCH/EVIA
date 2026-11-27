@@ -437,6 +437,90 @@ def parse_datetime(value, zone_name="Europe/Zurich", date_order="DMY", extra_tim
     return dt.astimezone(timezone.utc).isoformat(), precision
 
 
+def parse_number(value, decimal_separator="."):
+    """«1’073’700.00» → "1073700.00", «6.2500%» → "0.062500" (percent as fraction). Returned as text (Decimal)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = Decimal(str(value))
+    else:
+        text = text_value(value).replace("'", "").replace("’", "").replace(" ", "").replace("\u00a0", "")
+        percent = text.endswith("%")
+        text = text.rstrip("%")
+        for unit in ["CHF", "EUR", "USD"]:
+            text = text.replace(unit, "")
+        if decimal_separator == ",":
+            text = text.replace(".", "").replace(",", ".")
+        elif "," in text:
+            raise ValueError("Komma im Zahlenwert; Dezimaltrennzeichen bestätigen.")
+        number = Decimal(text)
+        if percent:
+            number = number.scaleb(-2)
+    if not number.is_finite():
+        raise ValueError("Nicht endlicher Zahlenwert.")
+    return str(number)
+
+
+def convert_value(value, spec, zone="Europe/Zurich"):
+    """Single value → internal type (used where a value comes from another source, e.g. a sample column).
+
+    Returns (value, precision) and raises ValueError if the value cannot be converted unambiguously."""
+    if not text_value(value):
+        return None, None
+    kind = spec.get("type", "text")
+    if kind == "datetime":
+        return parse_datetime(value, zone, "DMY")
+    if kind == "number":
+        return parse_number(value), None
+    if kind == "boolean":
+        word = text_value(value).casefold()
+        if word in {"true", "ja", "j", "yes", "y", "1", "x"}:
+            return True, None
+        if word in {"false", "nein", "n", "no", "0", "-"}:
+            return False, None
+        raise ValueError(f"Wert «{value}» nicht als ja/nein lesbar.")
+    if kind == "enum":
+        hit = value if value in spec.get("values", []) else match_category(value, spec.get("values", []))
+        if hit is None:
+            raise ValueError(f"Wert «{value}» keiner erlaubten Kategorie zugeordnet.")
+        return hit, None
+    if kind == "id":
+        return split_id(value)[0], None
+    return text_value(value), None
+
+
+def lookup_tables(name, raw):
+    """Reference tables (policy matrices, registers) for lookup/calc rules: every sheet, header row detected
+    as the first row with at least two filled cells. Cached values of formulas are used (data_only)."""
+    suffix = name.rsplit(".", 1)[-1].lower()
+    sheets = []
+    if suffix in {"xlsx", "xlsm"}:
+        _workbook(raw)  # size checks
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True, keep_links=False)
+        try:
+            for ws in wb.worksheets:
+                sheets.append((ws.title, [list(r) for r in ws.iter_rows(max_row=MAX_ROWS, values_only=True)]))
+        finally:
+            wb.close()
+    elif suffix == "csv":
+        sheets.append(("CSV", raw_rows(name, raw)[1]))
+    else:
+        return []
+    out = []
+    for sheet, rows in sheets:
+        start = next((i for i, r in enumerate(rows[:30]) if sum(1 for v in r if text_value(v)) >= 2), None)
+        if start is None:
+            continue
+        header = [text_value(v) for v in rows[start]]
+        body = []
+        for number, r in enumerate(rows[start + 1:], start + 2):
+            if not any(text_value(v) for v in r):
+                continue
+            body.append({"_row": number, **{h: r[i] if i < len(r) else None for i, h in enumerate(header) if h}})
+        if body:
+            out.append({"name": f"{name} / {sheet}", "columns": [h for h in header if h], "rows": body})
+    return out
+
+
 def normalize_table(table, fields, mapping, options):
     """Return data plus all conversion issues; missing values are never fabricated."""
     zone = options.get("timezone", "Europe/Zurich")
@@ -477,15 +561,7 @@ def normalize_table(table, fields, mapping, options):
                         value, zone, options.get("date_order", "DMY"), source.get(selection.get("time_column")),
                         table.epoch, source.get(zone_column) if zone_column else None)
                 elif spec["type"] == "number":
-                    value = text_value(value).replace("'", "").replace("’", "").replace(" ", "")
-                    if options.get("decimal_separator", ".") == ",":
-                        value = value.replace(".", "").replace(",", ".")
-                    elif "," in value:
-                        raise ValueError("Komma im Zahlenwert; Dezimaltrennzeichen bestätigen.")
-                    number = Decimal(value)
-                    if not number.is_finite():
-                        raise ValueError("Nicht endlicher Zahlenwert.")
-                    row[field] = str(number)
+                    row[field] = parse_number(value, options.get("decimal_separator", "."))
                 elif spec["type"] in {"enum", "boolean"}:
                     raw = text_value(value)
                     value_map = options.get("value_maps", {}).get(field, {})
