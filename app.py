@@ -146,8 +146,7 @@ with st.sidebar:
 
 llm = GeminiJSON(api_key, model) if api_key.strip() else None
 
-st.title("EVIA")
-st.markdown("**Evidence Intelligence Agent für beliebige Kontrollen** · ITGC, Applikations- und Business-Kontrollen")
+st.title("EVIA – Evidence Intelligence Agent")
 st.caption("Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
            "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.")
 
