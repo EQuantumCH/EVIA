@@ -14,6 +14,8 @@ import operator
 from datetime import date, datetime
 from decimal import Decimal
 
+import re
+
 from .importer import name_key, text_value
 
 MAX_LENGTH = 1500
@@ -82,7 +84,29 @@ def same(a, b):
             return as_date(a) == as_date(b)
         except FormulaError:
             return False
-    return " ".join(text_value(a).split()).casefold() == " ".join(text_value(b).split()).casefold()
+    return same_text(a, b)
+
+
+def same_text(a, b):
+    """Texts without case/space differences; a code with an attached description counts as the code:
+    «EP-RA18 – Risk Attaching kurz (18 Mt.)» = «EP-RA18», «MAR – Marine (Transport)» = «MAR»."""
+    norm = lambda v: " ".join(text_value(v).split()).casefold()
+    if norm(a) == norm(b):
+        return True
+    (ca, da), (cb, db) = code_part(a), code_part(b)
+    return bool(da or db) and norm(ca) == norm(cb)
+
+
+_CODE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.:/#-]{0,30})\s*(?:\s[–—-]\s+(.+)|\((.+)\))$")
+
+
+def code_part(value):
+    """(code, description) for «CODE – Beschreibung» or «CODE (Beschreibung)»; otherwise (text, None)."""
+    text = " ".join(text_value(value).split())
+    m = _CODE.match(text)
+    if m and re.search(r"[A-Za-z]", m.group(1)):
+        return m.group(1), (m.group(2) or m.group(3)).strip()
+    return text, None
 
 
 def find_column(table, name):

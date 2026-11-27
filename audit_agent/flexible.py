@@ -17,8 +17,8 @@ from datetime import datetime, timezone, timedelta, time
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from .core import AuditCase, csv_rows, parse_time, OK, OPEN, EXCEPTION, OUTSIDE
-from .formula import Formula, FormulaError, Missing, NoEntry, as_number, same, table_lookup
+from .core import AuditCase, parse_time, OK, OPEN, EXCEPTION, OUTSIDE
+from .formula import Formula, FormulaError, Missing, NoEntry, as_number, same, same_text, table_lookup
 from .importer import (_aliases, convert_value, identity, match_category, name_key, parse_datetime, parse_number, read_table,
                        suggest_columns, suggest_header_row, text_value)
 
@@ -244,6 +244,23 @@ class FlexibleControl:
         if scope == "evidence" and field in self.fields:
             return self.fields[field]["type"]
         raise ValueError(f"Unbekannte Feldreferenz: {ref}")
+
+    def checked_fields(self):
+        """Evidence fields a rule or the linking actually uses. Only for these, differing values across partial
+        evidence are a contradiction (e.g. creator in the master data vs. batch user in the run log is not)."""
+        used = {f for f in self.match_fields}
+        for r in self.rules:
+            refs = [r.get(k) for k in ["left", "right", "at", "by"]] + list((r.get("keys") or {}).values())
+            if isinstance(r.get("defer_failure_until"), dict):
+                refs += [r["defer_failure_until"].get("event"), r["defer_failure_until"].get("observed")]
+            used |= {x.split(".", 1)[1] for x in refs if isinstance(x, str) and x.startswith("evidence.")}
+            for key in ["expr", "when"]:
+                if r.get(key):
+                    try:
+                        used |= set(Formula(r[key]).names())
+                    except FormulaError:
+                        pass
+        return used & set(self.fields)
 
     def uses_roster(self):
         return any(r["op"] == "authorized_at" for r in self.rules)
@@ -666,6 +683,13 @@ def evaluate_deadline(rule, control, sample, record, now=None):
     else:
         result["reason"] = "Noch nicht erledigt; Frist läuft noch."
     return result
+
+
+def values_agree(a, b, kind, case_sensitive=False):
+    """Two partial evidence values mean the same: equal, or the same code with/without description."""
+    if kind in {"id", "text", "enum"}:
+        return identity(a, case_sensitive) == identity(b, case_sensitive) or same_text(a, b)
+    return a == b
 
 
 def fill_from_sample(record, sample, control):
@@ -1154,15 +1178,21 @@ class FlexibleCase(AuditCase):
                 matches = link["matches"]
                 merged = {"_precision": {}, "_errors": {}, "_alias": {}}
                 conflicts = []
+                checked = c.checked_fields()
                 for row in matches:
                     f["sources"].append(row["_source"])
                     for field, value in row.items():
                         if field.startswith("_") or field not in c.fields:
                             continue
                         if field in merged and merged[field] is not None and value is not None:
-                            equal = norm(merged[field]) == norm(value) if c.fields[field]["type"] in {"id", "text"} else merged[field] == value
-                            if not equal or merged["_precision"].get(field) != row["_precision"].get(field):
-                                conflicts.append(field)
+                            if not values_agree(merged[field], value, c.fields[field]["type"], c.id_case_sensitive) or \
+                                    merged["_precision"].get(field) != row["_precision"].get(field):
+                                if field in checked:
+                                    conflicts.append(field)
+                                continue  # keep the first value; differences in unchecked fields do not matter
+                            if len(text_value(value)) < len(text_value(merged[field])):
+                                merged[field] = value  # «EP-RA18» rather than «EP-RA18 – Risk Attaching kurz»
+                            continue
                         if value is not None or field not in merged:
                             merged[field] = value
                             if field in row["_precision"]:

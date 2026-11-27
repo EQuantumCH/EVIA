@@ -4,3 +4,11 @@ gatherUsageStats = false
 [server]
 headless = true
 maxUploadSize = 25
+
+[theme]
+base = "light"
+primaryColor = "#1E5BB8"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F6FB"
+textColor = "#16213A"
+baseRadius = "0.6rem"

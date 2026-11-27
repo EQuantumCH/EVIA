@@ -33,19 +33,3 @@ def describe_api_error(exc: Exception) -> str:
         return prefix + ": Zeitlimit erreicht. Der Agentenlauf ist unvollständig."
     return prefix + ": " + advice.get(code, "Verbindung, Modell-ID und Projektzugang prüfen. Fehlerdetails wurden zum Schutz der Eingaben ausgeblendet.")
 
-
-def probe_connection(model: str, api_key: str) -> dict:
-    """Test a tiny text request, without any evidence or agent tool calls."""
-    if not model.strip() or not api_key.strip():
-        return {"ok": False, "model": model.strip(), "message": "Modell-ID und API-Schlüssel eingeben."}
-    from google import genai
-    from google.genai import types
-    try:
-        with genai.Client(api_key=api_key.strip(), http_options=http_options(probe=True)) as client:
-            client.models.generate_content(
-                model=model.strip(), contents="Antworte nur mit OK.",
-                config=types.GenerateContentConfig(max_output_tokens=128),
-            )
-        return {"ok": True, "model": model.strip(), "message": "Einfacher Textaufruf erfolgreich. Der vollständige Agent mit Werkzeugen muss separat getestet werden."}
-    except Exception as exc:
-        return {"ok": False, "model": model.strip(), "message": describe_api_error(exc)}
