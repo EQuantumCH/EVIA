@@ -1,7 +1,7 @@
-# Tickmark – Audit Evidence Agent
+# EVIA – Evidence Intelligence Agent
 
-Tickmark prüft Nachweise zu beliebigen Kontrollen (ITGC, Applikations- und Business-Kontrollen,
-z.B. Aktuariat oder Finanzen). Der Name verweist auf die Prüfzeichen (Tick Marks) in Arbeitspapieren.
+EVIA prüft Nachweise zu beliebigen Kontrollen (ITGC, Applikations- und Business-Kontrollen,
+z.B. Aktuariat oder Finanzen).
 
 Lehrprototyp (DIP, Gruppe 2) mit synthetischen Daten. Das Audit-Team beschreibt eine Kontrolle in
 natürlicher Sprache, lädt die interne Stichprobe und beliebige Kundennachweise hoch. Die KI (Gemini)

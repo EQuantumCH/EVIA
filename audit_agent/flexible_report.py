@@ -8,7 +8,7 @@ from .core import csv_bytes
 
 
 def snapshot(case):
-    return {"prototype": "Tickmark – Audit Evidence Agent", "run_id": case.run_id,
+    return {"prototype": "EVIA – Evidence Intelligence Agent", "run_id": case.run_id,
             "created_at": case.created_at, "dataset_digest": case.dataset_digest(),
             "mode": case.mode, "model": case.model, "agent_completed": case.agent_completed,
             "agent_error": case.agent_error, "control": asdict(case.control),
@@ -44,7 +44,7 @@ def export_zip(case):
     document = """<!doctype html><html lang="de"><meta charset="utf-8"><title>ITGC Arbeitspapier 3.0</title>
 <style>body{font:14px/1.5 system-ui,sans-serif;max-width:1200px;margin:35px auto;padding:15px;color:#173047}
 table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid #ccd4dc;padding:7px;text-align:left;overflow-wrap:anywhere}th{background:#edf3f7}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f8;padding:12px}</style>
-<h1>Tickmark – Vorprüfung und Review</h1><p>Lehrprototyp mit synthetischen Daten. Kein Prüfungsurteil.</p>"""
+<h1>EVIA – Vorprüfung und Review</h1><p>Lehrprototyp mit synthetischen Daten. Kein Prüfungsurteil.</p>"""
     c = case.control
     document += "<h2>Kontrolle</h2><p><b>Beschreibung des Audit-Teams:</b> "+esc(c.description)+"</p><p><b>Abgeleiteter Prüfprozess:</b> "+esc(c.process)+" · <b>Titel:</b> "+esc(c.title)+"</p>"
     document += "<h3>Bestätigte Prüfkriterien</h3>"+table(["ID", "Beschreibung", "Ausführung"], [[r["id"], r["label"], "automatisch (Code)"] for r in c.rules] + [[m["id"], m["text"], "manuell: "+m["reason"]] for m in c.manual_checks])

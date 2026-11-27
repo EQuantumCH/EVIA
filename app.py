@@ -1,4 +1,4 @@
-"""Tickmark – Audit Evidence Agent: control in free text, AI-proposed criteria, human confirmation."""
+"""EVIA – Evidence Intelligence Agent: control in free text, AI-proposed criteria, human confirmation."""
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +37,7 @@ FILE_TYPES = sorted({*TABLE_SUFFIXES, *[s.lstrip(".") for s in DOCUMENT_SUFFIXES
 ZONES = ["Europe/Zurich", "UTC", "Europe/Berlin", "Europe/London", "America/New_York", "Asia/Singapore"]
 STATUS_LABELS = {OK: "Kriterien erfüllt", EXCEPTION: "Ausnahme", OPEN: "Offen", OUTSIDE: "Ausserhalb Scope"}
 
-st.set_page_config(page_title="Tickmark · Audit Evidence Agent", page_icon=str(Path(__file__).parent / "assets" / "icon.png"), layout="wide")
+st.set_page_config(page_title="EVIA · Evidence Intelligence Agent", page_icon=str(Path(__file__).parent / "assets" / "icon.png"), layout="wide")
 ss = st.session_state
 ss.setdefault("analysis", {})
 ss.setdefault("spec_version", 0)
@@ -146,8 +146,8 @@ with st.sidebar:
 
 llm = GeminiJSON(api_key, model) if api_key.strip() else None
 
-st.title("Tickmark")
-st.markdown("**Audit Evidence Agent für beliebige Kontrollen** · ITGC, Applikations- und Business-Kontrollen")
+st.title("EVIA")
+st.markdown("**Evidence Intelligence Agent für beliebige Kontrollen** · ITGC, Applikations- und Business-Kontrollen")
 st.caption("Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
            "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.")
 
