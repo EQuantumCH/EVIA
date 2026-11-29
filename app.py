@@ -23,6 +23,7 @@ from audit_agent.flexible import (OPS, OP_LABELS, ROLES, SAMPLE_TYPES, TYPES, Fl
                                   evaluate_authorization, local_time, overview, person_keys, population_note,
                                   fill_from_sample, roster_keys, rule_text, values_agree)
 from audit_agent.flexible_report import export_zip
+from audit_agent.pdf_report import workpaper_pdf
 from audit_agent.importer import (TABLE_SUFFIXES, identity, lookup_tables, read_table, sheet_names, suggest_header_row,
                                   text_value)
 from audit_agent.interpret import (DOCUMENT_SUFFIXES, GeminiJSON, document_text, extract_document,
@@ -1048,7 +1049,11 @@ with tabs[2]:
             st.success("Review dokumentiert.")
         except ValueError as exc:
             st.error(str(exc))
-    st.download_button("Arbeitspapier, Importprotokoll und Ergebnisse herunterladen (ZIP)", export_zip(case),
-                       file_name=f"EVIA_{case.run_id[:8]}.zip", mime="application/zip")
+    d1, d2 = st.columns(2)
+    d1.download_button("Arbeitspapier herunterladen (PDF)", workpaper_pdf(case), type="primary", width="stretch",
+                       file_name=f"EVIA_Arbeitspapier_{case.run_id[:8]}.pdf", mime="application/pdf")
+    d2.download_button("Rohdaten für die Ablage (ZIP)", export_zip(case), width="stretch",
+                       file_name=f"EVIA_{case.run_id[:8]}.zip", mime="application/zip",
+                       help="PDF plus Importprotokoll, Einzelregeln, normalisierte Nachweise und Ablaufprotokoll als CSV/JSON.")
 with tabs[3]:
     st.dataframe(case.events, hide_index=True, width="stretch")

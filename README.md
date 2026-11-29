@@ -16,7 +16,7 @@ und EVIA zeigt je Stichprobenposition nachvollziehbar, was erfüllt, offen oder 
 | 2 · Hochladen | Interne Stichprobe (beliebige Spalten), Kundennachweise (Excel, CSV, PDF auch als Scan, Screenshots, Text) und weitere Unterlagen (Population, Berechtigungsliste, Register). | – |
 | 3 · Erkennen und zuordnen | Tabellen liest der Code vollständig ein, PDFs und Bilder liest die KI mit Fundstelle. Jede Datei bekommt automatisch eine Rolle. An **einem Beispiel** werden Stichprobe, Nachweis und weitere Unterlagen nebeneinander gezeigt, mit dem Original darunter. | Audit-Team bestätigt das Beispiel einmal |
 | 4 · Verknüpfen | Nachweise werden per exaktem Schlüssel mit der Stichprobe verknüpft (keine Namens- oder Ähnlichkeitssuche). Teilnachweise aus mehreren Dateien werden zusammengeführt. | Audit-Team startet die Prüfung |
-| 5 · Ergebnis | Der Python-Code prüft jede Position deterministisch. Ausgabe: Kurzbegründung je Sample, Zusammenfassung, Nachforderung als Outlook-Entwurf, Review und ZIP-Export mit Ablaufprotokoll. | Audit-Team reviewt und dokumentiert |
+| 5 · Ergebnis | Der Python-Code prüft jede Position deterministisch. Ausgabe: Kurzbegründung je Sample, Zusammenfassung, Nachforderung als Outlook-Entwurf, Review und Arbeitspapier als PDF (Rohdaten zusätzlich als ZIP). | Audit-Team reviewt und dokumentiert |
 
 ### Prüfkriterien, die EVIA ausführen kann
 - **Vorhanden / Vergleich / Liste:** Wert vorhanden, gleich, ungleich, in Liste, grösser/kleiner.
@@ -49,7 +49,8 @@ und EVIA zeigt je Stichprobenposition nachvollziehbar, was erfüllt, offen oder 
 | `audit_agent/pipeline.py` | Bestätigte Importe und Rollen der Dateien |
 | `audit_agent/agent.py`, `tools.py` | Google-ADK-Agent mit Werkzeugen für die Zusatzeinschätzung |
 | `audit_agent/core.py` | Dokumente mit Fundstellen, Statuswerte, Ablaufprotokoll, Review |
-| `audit_agent/flexible_report.py` | ZIP-Export (Arbeitspapier, Importprotokoll, Ergebnisse) |
+| `audit_agent/pdf_report.py` | Arbeitspapier als PDF (Ergebnis, Kriterien, Stichproben, Ausnahmen, Review) |
+| `audit_agent/flexible_report.py` | ZIP mit Rohdaten (PDF, Importprotokoll, Einzelregeln, Nachweise als CSV/JSON) |
 | `data/demo/`, `scripts/generate_demo.py` | Demo-Paket (Change Management) und Generator |
 | `tests/` | Tests ohne API-Aufruf |
 

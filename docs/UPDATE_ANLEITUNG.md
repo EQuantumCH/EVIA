@@ -1,6 +1,10 @@
 # Update-Anleitung: EVIA auf GitHub und Streamlit
 
 ## Was sich ändert
+- Export im Schritt «Review und Export»: Das Arbeitspapier ist jetzt ein übersichtliches PDF (Querformat)
+  mit Ergebnis auf einen Blick, Kontrolle und Kriterien, Ergebnis je Stichprobe, Ausnahmen/offene Punkte im
+  Detail, Review und Aussagegrenzen. Die Rohdaten (CSV/JSON) gibt es separat als ZIP. Neue Abhängigkeit:
+  `reportlab` (in requirements.txt).
 - Neues Design: Kopfbereich, nummerierte Schritte, Fortschritt in der Seitenleiste, Kennzahlen in Kacheln,
   Status mit Farbsymbolen, ruhiges Blau statt Rot.
 - Teilnachweise (z.B. Vertragsstamm und Earning-Lauf) gelten nicht mehr als widersprüchlich, wenn sie sich
