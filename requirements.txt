@@ -11,3 +11,4 @@ pypdfium2==5.14.0
 pillow>=10.1
 pandas>=2.2
 pytest>=8
+reportlab>=4.2

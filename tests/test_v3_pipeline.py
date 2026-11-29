@@ -450,3 +450,24 @@ def test_time_zone_required_and_event_before_start_is_not_ok():
     assert evaluate_rule(c.rules[0], c, sample, rec("2026-09-02T15:00:00+00:00"))["status"] == OK  # exactly 24 h
     before = evaluate_rule(c.rules[0], c, sample, rec("2026-08-31T15:00:00+00:00"))
     assert before["status"] == OPEN and "unplausibel" in before["short"]
+
+
+def test_workpaper_is_a_pdf_with_results_and_review():
+    import zipfile, io
+    from pypdf import PdfReader
+    from audit_agent.pdf_report import workpaper_pdf
+    from audit_agent.flexible_report import export_zip
+    c = control()
+    samples = load_fixed_samples((DEMO / "Stichprobe.csv").read_bytes(), c)
+    imports, receipts = load_demo_imports(c)
+    records, roster = split(imports)
+    case = FlexibleCase(c, samples, [], records, confirm(receipts, "Test"), roster=roster)
+    case.precheck()
+    case.record_review("Prüferin", "Nacharbeit erforderlich", "S016 bis S018 klären → Kunde.")
+    pdf = workpaper_pdf(case)
+    assert pdf.startswith(b"%PDF")
+    text = " ".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages)
+    for part in ["Evidence Valuation Intelligence Agent", "Ergebnis auf einen Blick", "S016", "Ausnahme", "Prüferin", "Nacharbeit erforderlich"]:
+        assert part in text
+    names = zipfile.ZipFile(io.BytesIO(export_zip(case))).namelist()
+    assert "Arbeitspapier.pdf" in names and not any(n.endswith(".html") for n in names)
