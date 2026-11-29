@@ -1,4 +1,4 @@
-"""EVIA – Evidence Intelligence Agent: control in free text, AI-proposed criteria, human confirmation."""
+"""EVIA – Evidence Valuation Intelligence Agent: control in free text, AI-proposed criteria, human confirmation."""
 from __future__ import annotations
 
 import asyncio
@@ -66,7 +66,7 @@ h1, h2, h3 {letter-spacing: -0.01em;}
 </style>
 """
 
-st.set_page_config(page_title="EVIA · Evidence Intelligence Agent", page_icon=str(ROOT / "assets" / "icon.png"), layout="wide")
+st.set_page_config(page_title="EVIA · Evidence Valuation Intelligence Agent", page_icon=str(ROOT / "assets" / "icon.png"), layout="wide")
 ss = st.session_state
 ss.setdefault("analysis", {})
 ss.setdefault("spec_version", 0)
@@ -187,7 +187,7 @@ def step(n):
 
 
 LOGO = base64.b64encode((ROOT / "assets" / "icon.png").read_bytes()).decode()
-st.markdown(f'<div class="evia-hero"><img class="evia-logo" src="data:image/png;base64,{LOGO}" alt="EVIA"><div><h1>EVIA – Evidence Intelligence Agent</h1>'
+st.markdown(f'<div class="evia-hero"><img class="evia-logo" src="data:image/png;base64,{LOGO}" alt="EVIA"><div><h1>EVIA – Evidence Valuation Intelligence Agent</h1>'
             "<p>Der Agent übersetzt eine Kontrollbeschreibung in Prüfkriterien, liest Kundennachweise jedes Formats, "
             "verknüpft sie mit der Stichprobe und zeigt je Position kurz, was erfüllt, offen oder eine Ausnahme ist.</p></div></div>",
             unsafe_allow_html=True)

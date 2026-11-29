@@ -8,7 +8,7 @@ from .core import csv_bytes
 
 
 def snapshot(case):
-    return {"prototype": "EVIA – Evidence Intelligence Agent", "run_id": case.run_id,
+    return {"prototype": "EVIA – Evidence Valuation Intelligence Agent", "run_id": case.run_id,
             "created_at": case.created_at, "dataset_digest": case.dataset_digest(),
             "mode": case.mode, "model": case.model, "agent_completed": case.agent_completed,
             "agent_error": case.agent_error, "control": asdict(case.control),
