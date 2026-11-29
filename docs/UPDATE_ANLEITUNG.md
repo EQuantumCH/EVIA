@@ -7,7 +7,7 @@
   nur in Feldern unterscheiden, die keine Regel braucht, oder wenn derselbe Code einmal mit Beschreibung
   geschrieben ist («EP-RA18 – Risk Attaching kurz» = «EP-RA18»).
 - Alter Code der Version 1 (Austritte/24-Stunden-Regel) und ungenutzte Funktionen entfernt.
-- Neuer Name: **EVIA – Evidence Intelligence Agent** (für beliebige Kontrollen, nicht nur ITGC).
+- Neuer Name: **EVIA – Evidence Valuation Intelligence Agent** (für beliebige Kontrollen, nicht nur ITGC).
 - Der Agent erkennt die Art der Kontrolle: Eine Berechtigungsliste wird nur bei echten Berechtigungsprüfungen
   verlangt. Bei Konfigurations-, Stammdaten- oder Berechnungskontrollen prüft er Soll-Werte aus einer
   Referenztabelle (z.B. Mapping-Matrix der Richtlinie als Excel in Schritt 1) und rechnet Werte nach.

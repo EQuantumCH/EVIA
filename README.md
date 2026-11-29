@@ -1,4 +1,4 @@
-# EVIA – Evidence Intelligence Agent
+# EVIA – Evidence Valuation Intelligence Agent
 
 **EVIA prüft Kundennachweise zu beliebigen internen Kontrollen**: ITGC (z.B. Change Management,
 Benutzerverwaltung, Job-Überwachung), Applikationskontrollen und Business-Kontrollen (z.B. Aktuariat,
