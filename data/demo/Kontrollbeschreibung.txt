@@ -1,1 +1,0 @@
-Programmänderungen müssen vor der Produktivsetzung durch einen zum jeweiligen Zeitpunkt berechtigten Senior-Mitarbeitenden geprüft und genehmigt worden sein.
