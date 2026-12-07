@@ -1,4 +1,0 @@
-Change-Policy (Auszug, synthetisch)
-1. Jede Programmänderung an ERP-CH benötigt vor der Produktivsetzung eine Genehmigung.
-2. Genehmigen dürfen nur Mitarbeitende mit Senior-Funktion gemäss Berechtigungsliste.
-3. Massgebend ist die Funktion zum Zeitpunkt der Genehmigung.
